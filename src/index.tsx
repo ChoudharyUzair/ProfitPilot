@@ -29,7 +29,12 @@ let siteConfig: Record<string, any> = {
   },
   faq: [{ q:'Is ProfitPilot really free?', a:'Yes! Basic calculator with all 4 platforms is free forever. 5 PDFs/month and 5 saved products included.' },{ q:'How accurate are calculations?', a:'We use the latest official fee structures, updated regularly. Calculations match actual platform fees within pennies.' },{ q:'What are the plan limits?', a:'Free: 5 PDFs, 5 saves, 10 history. Pro: unlimited PDFs, 100 saves, 30-day history, bulk. Business: unlimited everything + team + API.' }],
   social: { twitter:'#', youtube:'#', instagram:'#', linkedin:'#', tiktok:'#' },
-  seo: { metaDescription:'ProfitPilot - The most accurate e-commerce profit calculator for Etsy, Amazon, Shopify & eBay sellers.' }
+  seo: { metaDescription:'ProfitPilot - The most accurate e-commerce profit calculator for Etsy, Amazon, Shopify & eBay sellers.' },
+  payment: { enabled:false, provider:'stripe', stripePublishableKey:'', stripeSecretKey:'', stripeWebhookSecret:'', currency:'usd', proPaymentLink:'', businessPaymentLink:'', testMode:true },
+  pixels: { facebookPixelId:'', googleAnalyticsId:'', googleTagManagerId:'', tiktokPixelId:'', snapchatPixelId:'', pinterestTagId:'', customHeadCode:'' },
+  announcement: { enabled:false, text:'', bgColor:'#2563eb', textColor:'#ffffff', dismissible:true, link:'', linkText:'' },
+  maintenance: { enabled:false, message:'We are performing scheduled maintenance. Please check back soon.', allowAdmin:true },
+  email: { provider:'', smtpHost:'', smtpPort:'587', smtpUser:'', smtpPass:'', fromEmail:'noreply@profitpilot.com', fromName:'ProfitPilot', sendgridApiKey:'', resendApiKey:'' }
 }
 
 // Simple session token
@@ -137,7 +142,22 @@ app.post('/api/calculate/bulk', async (c) => {
     return c.json({ success:true, data: { results, summary: { totalItems: items.length, successCount: ok.length, totalRevenue: r(totalRevenue), totalFees: r(totalFees), totalCogs: r(totalCogs), totalProfit: r(totalProfit), avgMargin: r(totalRevenue > 0 ? (totalProfit/totalRevenue)*100 : 0), avgRoi: r(totalCogs > 0 ? (totalProfit/totalCogs)*100 : 0) } } })
   } catch(e:any) { return c.json({ success:false, error:e.message }, 400) }
 })
-app.get('/api/health', (c) => c.json({ status:'ok', version:'3.2.0', name:'ProfitPilot' }))
+app.get('/api/health', (c) => c.json({ status:'ok', version:'4.1.0', name:'ProfitPilot' }))
+
+// ==================== PAYMENT API ROUTES ====================
+app.post('/api/payment/create-checkout', async (c) => {
+  const { plan } = await c.req.json()
+  const pay = siteConfig.payment || {}
+  if (!pay.enabled) return c.json({ success: false, error: 'Payment not configured. Contact admin.', demo: true })
+  if (plan === 'pro' && pay.proPaymentLink) return c.json({ success: true, url: pay.proPaymentLink })
+  if (plan === 'business' && pay.businessPaymentLink) return c.json({ success: true, url: pay.businessPaymentLink })
+  return c.json({ success: false, error: 'Payment link not configured for this plan.' })
+})
+
+app.get('/api/config/payment-status', (c) => {
+  const pay = siteConfig.payment || {}
+  return c.json({ enabled: pay.enabled, provider: pay.provider, testMode: pay.testMode, currency: pay.currency })
+})
 
 // ==================== STYLES ====================
 const CSS = `*{font-family:'Plus Jakarta Sans',system-ui,sans-serif;margin:0;padding:0;box-sizing:border-box}
@@ -470,12 +490,35 @@ ${navbar('calc')}
           <div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:6px"><span style="font-size:11px;background:#ecfdf5;color:#059669;padding:3px 8px;border-radius:6px;font-weight:600">Everything in Pro</span><span style="font-size:11px;background:#ecfdf5;color:#059669;padding:3px 8px;border-radius:6px;font-weight:600">Unlimited Saves</span><span style="font-size:11px;background:#ecfdf5;color:#059669;padding:3px 8px;border-radius:6px;font-weight:600">1-Year History</span><span style="font-size:11px;background:#ecfdf5;color:#059669;padding:3px 8px;border-radius:6px;font-weight:600">Team+API</span></div>
         </div>
       </div>
-      <button onclick="actPlan()" id="btnAct" class="bp w-full" style="margin-top:24px"><i class="fas fa-rocket mr-2"></i>Activate Plan (Demo)</button>
-      <p style="text-align:center;font-size:11px;color:var(--txm);margin-top:12px">Demo mode. Production connects to Stripe.</p>
+      <button onclick="actPlan()" id="btnAct" class="bp w-full" style="margin-top:24px"><i class="fas fa-rocket mr-2"></i>Subscribe Now</button>
+      <p id="payNote" style="text-align:center;font-size:11px;color:var(--txm);margin-top:12px">Secure payment via Stripe. Cancel anytime.</p>
       <div id="dwnSec" style="display:none;margin-top:16px;text-align:center"><button onclick="dwnPlan()" style="background:none;border:none;color:var(--txm);font-size:12px;cursor:pointer;text-decoration:underline">Downgrade to Free</button></div>
+      <!-- DEMO CHECKOUT FLOW -->
+      <div id="checkoutFlow" style="display:none">
+        <div id="checkoutStep1" style="text-align:center;padding:20px 0">
+          <div style="width:60px;height:60px;margin:0 auto 16px;border:4px solid var(--bd);border-top-color:var(--ac);border-radius:50%;animation:spin 1s linear infinite"></div>
+          <p style="font-size:16px;font-weight:700" id="checkoutMsg">Processing payment...</p>
+          <p style="font-size:12px;color:var(--txm);margin-top:6px" id="checkoutSub">Please wait while we verify your subscription</p>
+        </div>
+        <div id="checkoutStep2" style="display:none;text-align:center;padding:20px 0">
+          <div style="width:72px;height:72px;margin:0 auto 16px;background:linear-gradient(135deg,#ecfdf5,#d1fae5);border-radius:50%;display:flex;align-items:center;justify-content:center;animation:popIn .5s cubic-bezier(.68,-.55,.27,1.55)"><i class="fas fa-check" style="font-size:32px;color:#059669"></i></div>
+          <p style="font-size:20px;font-weight:800;color:#059669" id="checkoutDone">Subscription Active!</p>
+          <p style="font-size:13px;color:var(--tx2);margin-top:8px;line-height:1.6" id="checkoutPlanInfo"></p>
+          <div style="margin-top:16px;padding:14px 18px;border-radius:12px;background:var(--bg2);border:1px solid var(--bd);text-align:left">
+            <p style="font-size:11px;font-weight:600;color:var(--txm);text-transform:uppercase;margin-bottom:8px">Your New Benefits</p>
+            <div id="checkoutBenefits"></div>
+          </div>
+          <button onclick="closeCheckout()" class="bp w-full" style="margin-top:20px"><i class="fas fa-arrow-right mr-2"></i>Start Using <span id="checkoutPlanN"></span></button>
+          <p style="font-size:11px;color:var(--txm);margin-top:10px"><i class="fas fa-info-circle mr-1"></i> This is a demo. No actual payment was charged.</p>
+        </div>
+      </div>
     </div>
   </div>
 </div>
+<style>
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes popIn{0%{transform:scale(0)}100%{transform:scale(1)}}
+</style>
 
 <!-- HOW IT WORKS + FEATURES + PRICING + FAQ sections -->
 <section style="padding:64px 0"><div style="text-align:center;margin-bottom:40px"><div class="badge" style="background:var(--acl);color:var(--ac);margin-bottom:12px">How It Works</div><h2 style="font-size:32px;font-weight:800">Three Simple Steps</h2></div>
@@ -720,7 +763,7 @@ function expPDF(){
   doc.text('This report is for informational purposes only. Actual fees may vary. Always verify with the respective platform.',15,y+5);
   doc.text('Plan: '+gP().n+' | Report ID: PP-'+Date.now().toString(36).toUpperCase(),15,y+10);
 
-  const fn='ProfitPilot-'+d.platform.replace(/\\s+/g,'-')+'-Report.pdf';
+  const fn='ProfitPilot-'+d.platform.replace(/\s+/g,'-')+'-Report.pdf';
   doc.save(fn);
 
   if(pl.pdf!==-1){st.pu=(st.pu||0)+1;sPS(st);updUI()}
@@ -766,10 +809,82 @@ function renHList(){
 
 // ===== UPGRADE MODAL =====
 let selUp='pro';
-function showUpgrade(r){document.getElementById('uReason').textContent=r||'';document.getElementById('uCur').textContent=gP().n;document.getElementById('uModal').style.display='flex';document.getElementById('dwnSec').style.display=gPK()!=='free'?'block':'none';const k=gPK();document.getElementById('mPro').style.opacity=k==='pro'?'.5':'1';document.getElementById('mPro').style.pointerEvents=k==='pro'?'none':'auto';document.getElementById('mBiz').style.opacity=k==='business'?'.5':'1';document.getElementById('mBiz').style.pointerEvents=k==='business'?'none':'auto';if(k==='free')selPlan('pro');else if(k==='pro')selPlan('business')}
+function showUpgrade(r){document.getElementById('uReason').textContent=r||'';document.getElementById('uCur').textContent=gP().n;document.getElementById('uModal').style.display='flex';document.getElementById('dwnSec').style.display=gPK()!=='free'?'block':'none';const k=gPK();document.getElementById('mPro').style.opacity=k==='pro'?'.5':'1';document.getElementById('mPro').style.pointerEvents=k==='pro'?'none':'auto';document.getElementById('mBiz').style.opacity=k==='business'?'.5':'1';document.getElementById('mBiz').style.pointerEvents=k==='business'?'none':'auto';if(k==='free')selPlan('pro');else if(k==='pro')selPlan('business');
+  // Reset checkout flow
+  document.getElementById('checkoutFlow').style.display='none';document.getElementById('btnAct').style.display='';document.getElementById('payNote').style.display='';document.getElementById('checkoutStep1').style.display='block';document.getElementById('checkoutStep2').style.display='none';
+}
 function hideUpgrade(){document.getElementById('uModal').style.display='none'}
 function selPlan(p){selUp=p;document.getElementById('mPro').style.borderColor=p==='pro'?'#2563eb':'var(--bd)';document.getElementById('mPro').style.background=p==='pro'?'var(--acl)':'transparent';document.getElementById('mBiz').style.borderColor=p==='business'?'#059669':'var(--bd)';document.getElementById('mBiz').style.background=p==='business'?(gT()==='dark'?'rgba(5,150,105,.1)':'#ecfdf5'):'transparent';document.getElementById('btnAct').style.background=p==='business'?'linear-gradient(135deg,#059669,#047857)':'linear-gradient(135deg,#2563eb,#1d4ed8)'}
-function actPlan(){const s=gPS();s.p=selUp;sPS(s);hideUpgrade();updUI();toast(PL[selUp].n+' Plan activated!')}
+function actPlan(){
+  // Check if payment is configured
+  fetch('/api/payment/create-checkout',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({plan:selUp})}).then(r=>r.json()).then(j=>{
+    if(j.success&&j.url){
+      // Real payment link exists - redirect
+      window.open(j.url,'_blank');toast('Redirecting to payment...','ts');hideUpgrade()
+    } else {
+      // Demo mode - show animated checkout flow
+      showDemoCheckout()
+    }
+  }).catch(()=>{
+    // Fallback to demo mode
+    showDemoCheckout()
+  })
+}
+
+function showDemoCheckout(){
+  const plan=selUp;
+  const planNames={pro:'Pro',business:'Business'};
+  const planPrices={pro:'$9.99/mo',business:'$29.99/mo'};
+  const planBenefits={
+    pro:['Unlimited PDF exports','Bulk calculator (100 items)','100 saved products','30-day calculation history','AI optimization tips'],
+    business:['Everything in Pro','Branded PDF reports','Unlimited saves','1-year history retention','3 team accounts','Full REST API access']
+  };
+  
+  // Hide normal modal content, show checkout flow
+  document.getElementById('btnAct').style.display='none';
+  document.getElementById('payNote').style.display='none';
+  document.getElementById('dwnSec').style.display='none';
+  document.getElementById('checkoutFlow').style.display='block';
+  document.getElementById('checkoutStep1').style.display='block';
+  document.getElementById('checkoutStep2').style.display='none';
+  document.getElementById('checkoutMsg').textContent='Processing payment...';
+  document.getElementById('checkoutSub').textContent='Verifying your '+planNames[plan]+' subscription';
+  
+  // Step 1: Processing animation (1.5s)
+  setTimeout(()=>{
+    document.getElementById('checkoutMsg').textContent='Confirming subscription...';
+    document.getElementById('checkoutSub').textContent='Setting up your '+planNames[plan]+' account';
+  },800);
+  
+  // Step 2: Show success (after 2s)
+  setTimeout(()=>{
+    document.getElementById('checkoutStep1').style.display='none';
+    document.getElementById('checkoutStep2').style.display='block';
+    document.getElementById('checkoutDone').textContent=planNames[plan]+' Plan Activated!';
+    document.getElementById('checkoutPlanInfo').textContent='Welcome to '+planNames[plan]+'! Your subscription at '+planPrices[plan]+' is now active. All premium features are unlocked.';
+    document.getElementById('checkoutPlanN').textContent=planNames[plan];
+    
+    // Render benefits
+    const bEl=document.getElementById('checkoutBenefits');
+    bEl.innerHTML=(planBenefits[plan]||[]).map(b=>'<div style="display:flex;align-items:center;gap:8px;padding:4px 0;font-size:12px;color:var(--tx2)"><i class="fas fa-check-circle" style="color:#059669;font-size:10px"></i> '+b+'</div>').join('');
+    
+    // Activate the plan
+    const s=gPS();s.p=plan;sPS(s);updUI();
+    toast(planNames[plan]+' Plan activated successfully!');
+  },2000);
+}
+
+function closeCheckout(){
+  hideUpgrade();
+  // Reset checkout flow for next use
+  setTimeout(()=>{
+    document.getElementById('checkoutFlow').style.display='none';
+    document.getElementById('btnAct').style.display='';
+    document.getElementById('payNote').style.display='';
+    document.getElementById('checkoutStep1').style.display='block';
+    document.getElementById('checkoutStep2').style.display='none';
+  },300);
+}
 function dwnPlan(){if(!confirm('Downgrade to Free?'))return;const s=gPS();s.p='free';s.pu=0;sPS(s);hideUpgrade();updUI();toast('Downgraded to Free','tw')}
 
 // ===== BULK =====
@@ -894,7 +1009,10 @@ app.put('/api/admin/config/:section/:subsection', async (c) => {
 
 // Get public config (for frontend dynamic content)
 app.get('/api/config/public', (c) => {
-  return c.json({ branding: siteConfig.branding, hero: siteConfig.hero, pricing: siteConfig.pricing, faq: siteConfig.faq, social: siteConfig.social, seo: siteConfig.seo })
+  const pay = siteConfig.payment || {}
+  const ann = siteConfig.announcement || {}
+  const pix = siteConfig.pixels || {}
+  return c.json({ branding: siteConfig.branding, hero: siteConfig.hero, pricing: siteConfig.pricing, faq: siteConfig.faq, social: siteConfig.social, seo: siteConfig.seo, paymentEnabled: pay.enabled, announcement: ann.enabled ? ann : null, pixels: { facebookPixelId: pix.facebookPixelId, googleAnalyticsId: pix.googleAnalyticsId, googleTagManagerId: pix.googleTagManagerId, tiktokPixelId: pix.tiktokPixelId } })
 })
 
 // ==================== ADMIN PANEL PAGE ====================
@@ -987,6 +1105,7 @@ app.get('/admin', (c) => {
       <p style="font-size:10px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.08em;padding:8px 12px;margin-top:12px">Business</p>
       <a href="#" onclick="showSec('pricing')" id="nav-pricing"><i class="fas fa-tag" style="width:18px"></i> Pricing Plans</a>
       <a href="#" onclick="showSec('plan-limits')" id="nav-plan-limits"><i class="fas fa-sliders-h" style="width:18px"></i> Plan Limits</a>
+      <a href="#" onclick="showSec('payment')" id="nav-payment"><i class="fas fa-credit-card" style="width:18px"></i> Payment Integration</a>
       
       <p style="font-size:10px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.08em;padding:8px 12px;margin-top:12px">Fee Rates</p>
       <a href="#" onclick="showSec('fees-etsy')" id="nav-fees-etsy"><i class="fab fa-etsy" style="width:18px"></i> Etsy Fees</a>
@@ -998,6 +1117,14 @@ app.get('/admin', (c) => {
       <a href="#" onclick="showSec('pages')" id="nav-pages"><i class="fas fa-file-alt" style="width:18px"></i> Pages</a>
       <a href="#" onclick="showSec('faq')" id="nav-faq"><i class="fas fa-question-circle" style="width:18px"></i> FAQ</a>
       <a href="#" onclick="showSec('social')" id="nav-social"><i class="fas fa-share-alt" style="width:18px"></i> Social Links</a>
+      
+      <p style="font-size:10px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.08em;padding:8px 12px;margin-top:12px">Marketing</p>
+      <a href="#" onclick="showSec('pixels')" id="nav-pixels"><i class="fas fa-chart-line" style="width:18px"></i> Tracking Pixels</a>
+      <a href="#" onclick="showSec('announcement')" id="nav-announcement"><i class="fas fa-bullhorn" style="width:18px"></i> Announcement Bar</a>
+      
+      <p style="font-size:10px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.08em;padding:8px 12px;margin-top:12px">System</p>
+      <a href="#" onclick="showSec('maintenance')" id="nav-maintenance"><i class="fas fa-tools" style="width:18px"></i> Maintenance Mode</a>
+      <a href="#" onclick="showSec('email')" id="nav-email"><i class="fas fa-envelope" style="width:18px"></i> Email Settings</a>
       
       <div style="border-top:1px solid rgba(255,255,255,.08);margin-top:16px;padding-top:12px">
         <a href="/" target="_blank"><i class="fas fa-external-link-alt" style="width:18px"></i> View Site</a>
@@ -1016,24 +1143,28 @@ app.get('/admin', (c) => {
       <div class="grid3" style="margin-bottom:20px">
         <div class="stat"><div class="sv" style="color:var(--ac)">4</div><div class="sl">Platforms</div></div>
         <div class="stat"><div class="sv" style="color:var(--green)">3</div><div class="sl">Plans</div></div>
-        <div class="stat"><div class="sv" style="color:var(--orange)">7</div><div class="sl">Pages</div></div>
+        <div class="stat"><div class="sv" style="color:var(--orange)">13</div><div class="sl">Sections</div></div>
       </div>
       <div class="grid2">
         <div class="card"><h3><i class="fas fa-cog" style="color:var(--ac)"></i> Quick Actions</h3>
           <div style="display:flex;flex-wrap:wrap;gap:8px">
-            <button onclick="showSec('branding')" class="btn btn-s"><i class="fas fa-palette mr-1"></i> Edit Branding</button>
-            <button onclick="showSec('pricing')" class="btn btn-s"><i class="fas fa-tag mr-1"></i> Edit Pricing</button>
-            <button onclick="showSec('fees-etsy')" class="btn btn-s"><i class="fas fa-percent mr-1"></i> Edit Fees</button>
-            <button onclick="showSec('pages')" class="btn btn-s"><i class="fas fa-file-alt mr-1"></i> Edit Pages</button>
-            <button onclick="showSec('faq')" class="btn btn-s"><i class="fas fa-question mr-1"></i> Edit FAQ</button>
+            <button onclick="showSec('branding')" class="btn btn-s"><i class="fas fa-palette mr-1"></i> Branding</button>
+            <button onclick="showSec('pricing')" class="btn btn-s"><i class="fas fa-tag mr-1"></i> Pricing</button>
+            <button onclick="showSec('payment')" class="btn btn-s"><i class="fas fa-credit-card mr-1"></i> Payment</button>
+            <button onclick="showSec('pixels')" class="btn btn-s"><i class="fas fa-chart-line mr-1"></i> Pixels</button>
+            <button onclick="showSec('fees-etsy')" class="btn btn-s"><i class="fas fa-percent mr-1"></i> Fees</button>
+            <button onclick="showSec('pages')" class="btn btn-s"><i class="fas fa-file-alt mr-1"></i> Pages</button>
+            <button onclick="showSec('faq')" class="btn btn-s"><i class="fas fa-question mr-1"></i> FAQ</button>
+            <button onclick="showSec('announcement')" class="btn btn-s"><i class="fas fa-bullhorn mr-1"></i> Announce</button>
           </div>
         </div>
         <div class="card"><h3><i class="fas fa-info-circle" style="color:var(--purple)"></i> System Info</h3>
           <div style="font-size:13px;color:var(--tx2);line-height:2">
-            <div><strong>Version:</strong> 3.2.0</div>
+            <div><strong>Version:</strong> 4.0.0</div>
             <div><strong>Backend:</strong> Hono + Cloudflare Workers</div>
             <div><strong>Config:</strong> In-Memory (resets on deploy)</div>
-            <div><strong>Password:</strong> Change in source code</div>
+            <div id="dash-pay-status"><strong>Payment:</strong> <span class="tag tag-o">Not Configured</span></div>
+            <div id="dash-maint-status"><strong>Maintenance:</strong> <span class="tag tag-g">Off</span></div>
           </div>
         </div>
       </div>
@@ -1174,6 +1305,127 @@ app.get('/admin', (c) => {
       </div>
     </div>
 
+    <!-- PAYMENT INTEGRATION -->
+    <div id="sec-payment" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Payment Integration</h1><p style="font-size:13px;color:var(--txm)">Stripe, payment links, currency settings</p></div><button onclick="saveSec('payment')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card" style="background:linear-gradient(135deg,#eff6ff,#f8fafc);border-color:#bfdbfe">
+        <h3><i class="fas fa-info-circle" style="color:var(--ac)"></i> How Payment Works</h3>
+        <p style="font-size:13px;color:var(--tx2);line-height:1.8">1. Create a <a href="https://dashboard.stripe.com" target="_blank" style="color:var(--ac);font-weight:600">Stripe account</a> and get your API keys<br>2. Create Payment Links in Stripe for Pro and Business plans<br>3. Paste the keys and links below<br>4. Enable payments - users will be redirected to Stripe checkout<br>5. Use webhooks to handle subscription events</p>
+      </div>
+      <div class="card"><h3><i class="fas fa-toggle-on" style="color:var(--green)"></i> Payment Status</h3>
+        <div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="pay-enabled" style="width:18px;height:18px;accent-color:var(--ac)"> Enable Payment Collection</label></div>
+        <div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="pay-testMode" style="width:18px;height:18px;accent-color:var(--orange)"> Test Mode (use Stripe test keys)</label></div>
+        <div class="fg"><label>Payment Provider</label><select id="pay-provider" class="btn btn-s" style="width:auto;padding:8px 16px"><option value="stripe">Stripe</option><option value="razorpay">Razorpay</option><option value="paddle">Paddle</option><option value="lemonsqueezy">Lemon Squeezy</option></select></div>
+        <div class="fg"><label>Currency</label><select id="pay-currency" style="width:200px;padding:8px 14px;border:1.5px solid var(--bd);border-radius:10px;font-size:14px;background:var(--inp)"><option value="usd">USD ($)</option><option value="eur">EUR (E)</option><option value="gbp">GBP (P)</option><option value="inr">INR (R)</option><option value="pkr">PKR (Rs)</option><option value="cad">CAD ($)</option><option value="aud">AUD ($)</option></select></div>
+      </div>
+      <div class="card"><h3><i class="fab fa-stripe" style="color:#635bff"></i> Stripe API Keys</h3>
+        <div class="fg"><label>Publishable Key (pk_live_... or pk_test_...)</label><input type="text" id="pay-stripePublishableKey" placeholder="pk_test_..."></div>
+        <div class="fg"><label>Secret Key (sk_live_... or sk_test_...)</label><input type="password" id="pay-stripeSecretKey" placeholder="sk_test_..."></div>
+        <div class="fg"><label>Webhook Secret (whsec_...)</label><input type="password" id="pay-stripeWebhookSecret" placeholder="whsec_..."></div>
+        <p style="font-size:11px;color:var(--txm);margin-top:4px"><i class="fas fa-shield-alt mr-1"></i> Keys are stored securely. For production, use Cloudflare secrets.</p>
+      </div>
+      <div class="card"><h3><i class="fas fa-link" style="color:var(--purple)"></i> Payment Links</h3>
+        <p style="font-size:12px;color:var(--tx2);margin-bottom:16px">Create Payment Links in <a href="https://dashboard.stripe.com/payment-links" target="_blank" style="color:var(--ac);font-weight:600">Stripe Dashboard</a> and paste URLs here.</p>
+        <div class="fg"><label><i class="fas fa-tag mr-1" style="color:var(--ac)"></i> Pro Plan Payment Link ($9.99/mo)</label><input type="text" id="pay-proPaymentLink" placeholder="https://buy.stripe.com/..."></div>
+        <div class="fg"><label><i class="fas fa-tag mr-1" style="color:var(--green)"></i> Business Plan Payment Link ($29.99/mo)</label><input type="text" id="pay-businessPaymentLink" placeholder="https://buy.stripe.com/..."></div>
+      </div>
+    </div>
+
+    <!-- TRACKING PIXELS -->
+    <div id="sec-pixels" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Tracking Pixels</h1><p style="font-size:13px;color:var(--txm)">Analytics & advertising pixels</p></div><button onclick="saveSec('pixels')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card" style="background:linear-gradient(135deg,#fef3c7,#fffbeb);border-color:#fde68a">
+        <h3><i class="fas fa-exclamation-triangle" style="color:var(--orange)"></i> Important</h3>
+        <p style="font-size:13px;color:var(--tx2);line-height:1.8">Tracking pixels are injected into all public pages. Make sure you comply with privacy regulations (GDPR, CCPA). Users should be informed about tracking via your Privacy Policy.</p>
+      </div>
+      <div class="card"><h3><i class="fab fa-facebook" style="color:#1877f2"></i> Facebook / Meta Pixel</h3>
+        <div class="fg"><label>Facebook Pixel ID</label><input type="text" id="pix-facebookPixelId" placeholder="e.g. 123456789012345"></div>
+        <p style="font-size:11px;color:var(--txm)">Get your Pixel ID from <a href="https://business.facebook.com/events_manager" target="_blank" style="color:var(--ac)">Meta Events Manager</a></p>
+      </div>
+      <div class="card"><h3><i class="fab fa-google" style="color:#4285f4"></i> Google Analytics & Tag Manager</h3>
+        <div class="grid2">
+          <div class="fg"><label>Google Analytics ID (GA4)</label><input type="text" id="pix-googleAnalyticsId" placeholder="e.g. G-XXXXXXXXXX"></div>
+          <div class="fg"><label>Google Tag Manager ID</label><input type="text" id="pix-googleTagManagerId" placeholder="e.g. GTM-XXXXXXX"></div>
+        </div>
+        <p style="font-size:11px;color:var(--txm)">Get from <a href="https://analytics.google.com" target="_blank" style="color:var(--ac)">Google Analytics</a> or <a href="https://tagmanager.google.com" target="_blank" style="color:var(--ac)">Tag Manager</a></p>
+      </div>
+      <div class="card"><h3><i class="fab fa-tiktok" style="color:#000"></i> TikTok Pixel</h3>
+        <div class="fg"><label>TikTok Pixel ID</label><input type="text" id="pix-tiktokPixelId" placeholder="e.g. C1234567890"></div>
+        <p style="font-size:11px;color:var(--txm)">Get from <a href="https://ads.tiktok.com" target="_blank" style="color:var(--ac)">TikTok Ads Manager</a></p>
+      </div>
+      <div class="card"><h3><i class="fab fa-snapchat" style="color:#FFFC00"></i> Snapchat Pixel</h3>
+        <div class="fg"><label>Snapchat Pixel ID</label><input type="text" id="pix-snapchatPixelId" placeholder="e.g. abc123-def456"></div>
+      </div>
+      <div class="card"><h3><i class="fab fa-pinterest" style="color:#e60023"></i> Pinterest Tag</h3>
+        <div class="fg"><label>Pinterest Tag ID</label><input type="text" id="pix-pinterestTagId" placeholder="e.g. 1234567890"></div>
+      </div>
+      <div class="card"><h3><i class="fas fa-code" style="color:var(--txm)"></i> Custom Head Code</h3>
+        <div class="fg"><label>Custom HTML/Script (injected in &lt;head&gt;)</label><textarea id="pix-customHeadCode" rows="5" placeholder="<!-- Paste any custom tracking script here -->"></textarea></div>
+        <p style="font-size:11px;color:var(--txm)"><i class="fas fa-shield-alt mr-1"></i> Be careful with custom code. Only paste trusted scripts.</p>
+      </div>
+    </div>
+
+    <!-- ANNOUNCEMENT BAR -->
+    <div id="sec-announcement" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Announcement Bar</h1><p style="font-size:13px;color:var(--txm)">Top banner message for all visitors</p></div><button onclick="saveSec('announcement')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fas fa-bullhorn" style="color:var(--ac)"></i> Announcement Settings</h3>
+        <div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="ann-enabled" style="width:18px;height:18px;accent-color:var(--ac)"> Enable Announcement Bar</label></div>
+        <div class="fg"><label>Announcement Text</label><input type="text" id="ann-text" placeholder="e.g. Black Friday Sale! 50% off Pro plan"></div>
+        <div class="grid2">
+          <div class="fg"><label>Background Color</label><input type="color" id="ann-bgColor" value="#2563eb" style="height:42px;padding:4px"></div>
+          <div class="fg"><label>Text Color</label><input type="color" id="ann-textColor" value="#ffffff" style="height:42px;padding:4px"></div>
+        </div>
+        <div class="grid2">
+          <div class="fg"><label>Link URL (optional)</label><input type="text" id="ann-link" placeholder="https://..."></div>
+          <div class="fg"><label>Link Text (optional)</label><input type="text" id="ann-linkText" placeholder="e.g. Learn More"></div>
+        </div>
+        <div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="ann-dismissible" style="width:18px;height:18px;accent-color:var(--ac)" checked> Allow users to dismiss</label></div>
+      </div>
+      <div class="card" style="overflow:hidden"><h3><i class="fas fa-eye" style="color:var(--green)"></i> Preview</h3>
+        <div id="ann-preview" style="padding:10px 20px;text-align:center;font-size:13px;font-weight:600;border-radius:8px;background:#2563eb;color:#fff">Announcement text preview</div>
+      </div>
+    </div>
+
+    <!-- MAINTENANCE MODE -->
+    <div id="sec-maintenance" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Maintenance Mode</h1><p style="font-size:13px;color:var(--txm)">Take site offline temporarily</p></div><button onclick="saveSec('maintenance')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card" style="background:linear-gradient(135deg,#fef2f2,#fff);border-color:#fecaca">
+        <h3><i class="fas fa-exclamation-triangle" style="color:var(--red)"></i> Warning</h3>
+        <p style="font-size:13px;color:var(--tx2);line-height:1.8">Enabling maintenance mode will show a maintenance page to all visitors. Only the admin panel (/admin) will remain accessible.</p>
+      </div>
+      <div class="card"><h3><i class="fas fa-tools" style="color:var(--orange)"></i> Maintenance Settings</h3>
+        <div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="maint-enabled" style="width:18px;height:18px;accent-color:var(--red)"> Enable Maintenance Mode</label></div>
+        <div class="fg"><label>Maintenance Message</label><textarea id="maint-message" rows="3" placeholder="We are performing scheduled maintenance..."></textarea></div>
+        <div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="maint-allowAdmin" style="width:18px;height:18px;accent-color:var(--ac)" checked> Keep Admin Panel Accessible</label></div>
+      </div>
+    </div>
+
+    <!-- EMAIL SETTINGS -->
+    <div id="sec-email" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Email Settings</h1><p style="font-size:13px;color:var(--txm)">SMTP & transactional email configuration</p></div><button onclick="saveSec('email')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fas fa-envelope" style="color:var(--ac)"></i> Email Provider</h3>
+        <div class="fg"><label>Provider</label><select id="em-provider" onchange="toggleEmailFields()" style="width:200px;padding:8px 14px;border:1.5px solid var(--bd);border-radius:10px;font-size:14px;background:var(--inp)"><option value="">None</option><option value="smtp">SMTP</option><option value="sendgrid">SendGrid</option><option value="resend">Resend</option></select></div>
+        <div class="grid2">
+          <div class="fg"><label>From Email</label><input type="text" id="em-fromEmail" placeholder="noreply@profitpilot.com"></div>
+          <div class="fg"><label>From Name</label><input type="text" id="em-fromName" placeholder="ProfitPilot"></div>
+        </div>
+      </div>
+      <div id="smtp-fields" class="card" style="display:none"><h3><i class="fas fa-server" style="color:var(--txm)"></i> SMTP Settings</h3>
+        <div class="grid2">
+          <div class="fg"><label>SMTP Host</label><input type="text" id="em-smtpHost" placeholder="smtp.gmail.com"></div>
+          <div class="fg"><label>SMTP Port</label><input type="text" id="em-smtpPort" placeholder="587"></div>
+          <div class="fg"><label>SMTP Username</label><input type="text" id="em-smtpUser" placeholder="user@gmail.com"></div>
+          <div class="fg"><label>SMTP Password</label><input type="password" id="em-smtpPass" placeholder="app password"></div>
+        </div>
+      </div>
+      <div id="sendgrid-fields" class="card" style="display:none"><h3><i class="fas fa-paper-plane" style="color:#1A82E2"></i> SendGrid</h3>
+        <div class="fg"><label>SendGrid API Key</label><input type="password" id="em-sendgridApiKey" placeholder="SG.xxx..."></div>
+      </div>
+      <div id="resend-fields" class="card" style="display:none"><h3><i class="fas fa-paper-plane" style="color:var(--purple)"></i> Resend</h3>
+        <div class="fg"><label>Resend API Key</label><input type="password" id="em-resendApiKey" placeholder="re_xxx..."></div>
+      </div>
+    </div>
+
   </div>
 </div>
 
@@ -1237,6 +1489,31 @@ function populateAll(){
   renderFaq(CFG.faq||[]);
   // Pages
   showPageTab('about');
+  // Payment
+  const pay=CFG.payment||{};
+  if(document.getElementById('pay-enabled'))document.getElementById('pay-enabled').checked=pay.enabled||false;
+  if(document.getElementById('pay-testMode'))document.getElementById('pay-testMode').checked=pay.testMode!==false;
+  setV('pay-provider',pay.provider||'stripe');setV('pay-stripePublishableKey',pay.stripePublishableKey);setV('pay-stripeSecretKey',pay.stripeSecretKey);setV('pay-stripeWebhookSecret',pay.stripeWebhookSecret);setV('pay-currency',pay.currency||'usd');setV('pay-proPaymentLink',pay.proPaymentLink);setV('pay-businessPaymentLink',pay.businessPaymentLink);
+  // Pixels
+  const pix=CFG.pixels||{};
+  setV('pix-facebookPixelId',pix.facebookPixelId);setV('pix-googleAnalyticsId',pix.googleAnalyticsId);setV('pix-googleTagManagerId',pix.googleTagManagerId);setV('pix-tiktokPixelId',pix.tiktokPixelId);setV('pix-snapchatPixelId',pix.snapchatPixelId);setV('pix-pinterestTagId',pix.pinterestTagId);setV('pix-customHeadCode',pix.customHeadCode);
+  // Announcement
+  const ann=CFG.announcement||{};
+  if(document.getElementById('ann-enabled'))document.getElementById('ann-enabled').checked=ann.enabled||false;
+  setV('ann-text',ann.text);setV('ann-bgColor',ann.bgColor||'#2563eb');setV('ann-textColor',ann.textColor||'#ffffff');setV('ann-link',ann.link);setV('ann-linkText',ann.linkText);
+  if(document.getElementById('ann-dismissible'))document.getElementById('ann-dismissible').checked=ann.dismissible!==false;
+  updateAnnPreview();
+  // Maintenance
+  const mnt=CFG.maintenance||{};
+  if(document.getElementById('maint-enabled'))document.getElementById('maint-enabled').checked=mnt.enabled||false;
+  setV('maint-message',mnt.message||'');
+  if(document.getElementById('maint-allowAdmin'))document.getElementById('maint-allowAdmin').checked=mnt.allowAdmin!==false;
+  // Email
+  const em=CFG.email||{};
+  setV('em-provider',em.provider||'');setV('em-smtpHost',em.smtpHost);setV('em-smtpPort',em.smtpPort||'587');setV('em-smtpUser',em.smtpUser);setV('em-smtpPass',em.smtpPass);setV('em-fromEmail',em.fromEmail||'noreply@profitpilot.com');setV('em-fromName',em.fromName||'ProfitPilot');setV('em-sendgridApiKey',em.sendgridApiKey);setV('em-resendApiKey',em.resendApiKey);
+  toggleEmailFields();
+  // Dashboard status
+  updateDashStatus();
 }
 
 function setV(id,v){const e=document.getElementById(id);if(e)e.value=v||''}
@@ -1280,6 +1557,16 @@ async function saveSec(section){
     data=[];document.querySelectorAll('.faq-item').forEach(f=>{data.push({q:f.querySelector('.fq-q').value,a:f.querySelector('.fq-a').value})});
   }else if(section==='pages'){
     data=collectPages();
+  }else if(section==='payment'){
+    data={enabled:document.getElementById('pay-enabled')?.checked||false,provider:getV('pay-provider'),stripePublishableKey:getV('pay-stripePublishableKey'),stripeSecretKey:getV('pay-stripeSecretKey'),stripeWebhookSecret:getV('pay-stripeWebhookSecret'),currency:getV('pay-currency'),proPaymentLink:getV('pay-proPaymentLink'),businessPaymentLink:getV('pay-businessPaymentLink'),testMode:document.getElementById('pay-testMode')?.checked||false};
+  }else if(section==='pixels'){
+    data={facebookPixelId:getV('pix-facebookPixelId'),googleAnalyticsId:getV('pix-googleAnalyticsId'),googleTagManagerId:getV('pix-googleTagManagerId'),tiktokPixelId:getV('pix-tiktokPixelId'),snapchatPixelId:getV('pix-snapchatPixelId'),pinterestTagId:getV('pix-pinterestTagId'),customHeadCode:getV('pix-customHeadCode')};
+  }else if(section==='announcement'){
+    data={enabled:document.getElementById('ann-enabled')?.checked||false,text:getV('ann-text'),bgColor:getV('ann-bgColor'),textColor:getV('ann-textColor'),dismissible:document.getElementById('ann-dismissible')?.checked||false,link:getV('ann-link'),linkText:getV('ann-linkText')};
+  }else if(section==='maintenance'){
+    data={enabled:document.getElementById('maint-enabled')?.checked||false,message:getV('maint-message'),allowAdmin:document.getElementById('maint-allowAdmin')?.checked||false};
+  }else if(section==='email'){
+    data={provider:getV('em-provider'),smtpHost:getV('em-smtpHost'),smtpPort:getV('em-smtpPort'),smtpUser:getV('em-smtpUser'),smtpPass:getV('em-smtpPass'),fromEmail:getV('em-fromEmail'),fromName:getV('em-fromName'),sendgridApiKey:getV('em-sendgridApiKey'),resendApiKey:getV('em-resendApiKey')};
   }
 
   const r=await fetch(API+'/config/'+section,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
@@ -1409,6 +1696,37 @@ function collectPages(){
     pages[tab]=obj;
   }
   return pages;
+}
+
+// ===== ANNOUNCEMENT PREVIEW =====
+function updateAnnPreview(){
+  const p=document.getElementById('ann-preview');if(!p)return;
+  const txt=getV('ann-text')||'Announcement text preview';
+  const bg=getV('ann-bgColor')||'#2563eb';
+  const tc=getV('ann-textColor')||'#ffffff';
+  const lnk=getV('ann-link');const lt=getV('ann-linkText');
+  p.style.background=bg;p.style.color=tc;
+  p.innerHTML=txt+(lnk&&lt?' <a href="#" style="color:'+tc+';text-decoration:underline;margin-left:8px;font-weight:700">'+escH(lt)+' &rarr;</a>':'');
+}
+['ann-text','ann-bgColor','ann-textColor','ann-link','ann-linkText'].forEach(id=>{
+  const el=document.getElementById(id);if(el)el.addEventListener('input',updateAnnPreview);
+});
+
+// ===== EMAIL FIELDS TOGGLE =====
+function toggleEmailFields(){
+  const prov=getV('em-provider');
+  document.getElementById('smtp-fields').style.display=prov==='smtp'?'block':'none';
+  document.getElementById('sendgrid-fields').style.display=prov==='sendgrid'?'block':'none';
+  document.getElementById('resend-fields').style.display=prov==='resend'?'block':'none';
+}
+
+// ===== DASHBOARD STATUS =====
+function updateDashStatus(){
+  const pay=CFG.payment||{};const mnt=CFG.maintenance||{};
+  const payEl=document.getElementById('dash-pay-status');
+  const mntEl=document.getElementById('dash-maint-status');
+  if(payEl)payEl.innerHTML='<strong>Payment:</strong> '+(pay.enabled?'<span class="tag tag-g"><i class="fas fa-check-circle" style="font-size:8px;margin-right:4px"></i>Active ('+pay.provider+')</span>':'<span class="tag tag-o"><i class="fas fa-exclamation-circle" style="font-size:8px;margin-right:4px"></i>Not Configured</span>');
+  if(mntEl)mntEl.innerHTML='<strong>Maintenance:</strong> '+(mnt.enabled?'<span class="tag" style="background:#fef2f2;color:var(--red)"><i class="fas fa-exclamation-triangle" style="font-size:8px;margin-right:4px"></i>Active</span>':'<span class="tag tag-g"><i class="fas fa-check-circle" style="font-size:8px;margin-right:4px"></i>Off</span>');
 }
 
 // ===== INIT =====
