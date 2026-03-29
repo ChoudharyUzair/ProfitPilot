@@ -1,8 +1,40 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 
 const app = new Hono()
 app.use('/api/*', cors())
+
+// ==================== ADMIN CONFIG ====================
+const ADMIN_PASSWORD = 'ProfitPilot@2026'
+const ADMIN_SESSION_KEY = 'pp-admin-session'
+
+// In-memory config store (resets on deploy - for production use KV/D1)
+let siteConfig: Record<string, any> = {
+  branding: { siteName: 'ProfitPilot', siteNameAccent: 'Pilot', tagline: 'Know Your Real Profit Before You Sell', description: 'The most accurate fee calculator for Etsy, Amazon, Shopify & eBay. Stop guessing, start profiting.', footerText: 'The most accurate e-commerce profit calculator. Trusted by sellers worldwide.', copyright: '2026 ProfitPilot. All rights reserved.' },
+  hero: { badge: 'Trusted by 10,000+ sellers worldwide', title1: 'Know Your', titleAccent: 'Real Profit', title2: 'Before You Sell', stats: [{ value:'4', label:'Platforms', color:'#2563eb' },{ value:'20+', label:'Fee Types', color:'#059669' },{ value:'Instant', label:'Results', color:'#d97706' },{ value:'Free', label:'Forever', color:'#7c3aed' }] },
+  pricing: { free:{ name:'Free', price:'$0', period:'Free forever', features:['All 4 platforms','5 PDF exports/mo','5 saved products','10 history items','Light & dark mode'] }, pro:{ name:'Pro', price:'$9.99', period:'per month', popular:true, features:['Everything in Free','Bulk calc (100 items)','Unlimited PDFs','100 saved products','30-day history','AI optimization'] }, business:{ name:'Business', price:'$29.99', period:'per month', features:['Everything in Pro','Branded PDFs','Unlimited saves','1-year history','3 team accounts','Full REST API'] } },
+  plans: { free:{pdf:5,saves:5,history:10,historyDays:0,bulk:false}, pro:{pdf:-1,saves:100,history:-1,historyDays:30,bulk:true}, business:{pdf:-1,saves:-1,history:-1,historyDays:365,bulk:true} },
+  fees: {
+    etsy: { listingFee:0.20, transactionRate:0.065, paymentRate:0.03, paymentFlat:0.25, offsiteOptional:0.15, offsiteMandatory:0.12, currencyRate:0.025, etsyPlusMonthly:10 },
+    amazon: { referralRates:{ electronics:0.08, beauty:0.08, grocery:0.08, clothing:0.15, home:0.15, kitchen:0.15, books:0.15, toys:0.15, automotive:0.12, sports:0.15, health:0.08, jewelry:0.20, other:0.15 }, fulfillmentRates:{ small_standard:3.06, large_standard_025:3.56, large_standard_05:4.25, large_standard_1:4.75, large_standard_2:5.40, large_standard_3:6.10, small_oversize:10.57, medium_oversize:16.19, large_oversize:22.32 }, storagePeak:2.40, storageStandard:0.78 },
+    shopify: { basic:{monthly:29,rate:0.029,flat:0.30,penalty:0.02}, shopify:{monthly:79,rate:0.026,flat:0.30,penalty:0.01}, advanced:{monthly:299,rate:0.024,flat:0.30,penalty:0.005} },
+    ebay: { fvfRates:{ electronics:0.1235, clothing:0.1235, home:0.1235, collectibles:0.1235, sports:0.1235, toys:0.1235, books:0.1435, music:0.1435, movies:0.1435, business:0.1235, jewelry:0.1505, watches:0.1505, auto_parts:0.1235, other:0.1325 }, storeDiscount:{ none:0, starter:0, basic:0.002, premium:0.005, anchor:0.008, enterprise:0.01 }, storeMonthlyCost:{ none:0, starter:4.95, basic:21.95, premium:59.95, anchor:299.95, enterprise:2999.95 }, paymentRate:0.029, paymentFlat:0.30, perOrderFee:0.30, internationalRate:0.015 }
+  },
+  pages: {
+    about: { title:'About ProfitPilot', subtitle:'Helping every seller know their real profit.', sections:[{ title:'Our Mission', content:'Accurate, instant profit calculations so sellers make informed decisions.' },{ title:'The Problem', content:'Complex layered fees cause sellers to lose money. ProfitPilot exposes every hidden fee.' }] },
+    contact: { title:'Get in Touch', subtitle:"Questions? We'd love to hear from you.", email:'support@profitpilot.com', chat:'Mon-Fri 9am-6pm', priority:'24/7 for Business users' },
+    privacy: { title:'Privacy Policy', updated:'March 29, 2026', sections:[{ title:'1. Data Collection', content:'Minimal data collected. Calculations processed in real-time, stored locally in your browser.' },{ title:'2. Security', content:'TLS 1.3 encryption. Payments via Stripe, never stored on our servers.' },{ title:'3. Contact', content:'privacy@profitpilot.com' }] },
+    terms: { title:'Terms of Service', updated:'March 29, 2026', sections:[{ title:'1. Terms', content:'By using ProfitPilot, you agree to these terms.' },{ title:'2. Service', content:'ProfitPilot provides informational profit calculations. Verify with respective platforms.' },{ title:'3. Payments', content:'Billed monthly. Cancel anytime. 14-day refund guarantee.' }] }
+  },
+  faq: [{ q:'Is ProfitPilot really free?', a:'Yes! Basic calculator with all 4 platforms is free forever. 5 PDFs/month and 5 saved products included.' },{ q:'How accurate are calculations?', a:'We use the latest official fee structures, updated regularly. Calculations match actual platform fees within pennies.' },{ q:'What are the plan limits?', a:'Free: 5 PDFs, 5 saves, 10 history. Pro: unlimited PDFs, 100 saves, 30-day history, bulk. Business: unlimited everything + team + API.' }],
+  social: { twitter:'#', youtube:'#', instagram:'#', linkedin:'#', tiktok:'#' },
+  seo: { metaDescription:'ProfitPilot - The most accurate e-commerce profit calculator for Etsy, Amazon, Shopify & eBay sellers.' }
+}
+
+// Simple session token
+function generateToken() { return 'pp_' + Date.now().toString(36) + '_' + Math.random().toString(36).substring(2,12) }
+let validTokens = new Set<string>()
 
 // ==================== INTERFACES ====================
 interface EtsyInput { sellingPrice: number; shippingPrice: number; cogs: number; offsiteAds: 'none'|'optional'|'mandatory'; currencyConversion: boolean; etsyPlus: boolean; quantity: number }
@@ -15,15 +47,16 @@ function r(n: number) { return Math.round(n * 100) / 100 }
 
 function calculateEtsyFees(input: EtsyInput) {
   const { sellingPrice, shippingPrice, cogs, offsiteAds, currencyConversion, etsyPlus, quantity } = input
+  const ef = siteConfig.fees.etsy
   const total = sellingPrice + shippingPrice
-  const listingFee = 0.20 * quantity
-  const transactionFee = total * 0.065
-  const paymentProcessing = (total * 0.03) + 0.25
+  const listingFee = ef.listingFee * quantity
+  const transactionFee = total * ef.transactionRate
+  const paymentProcessing = (total * ef.paymentRate) + ef.paymentFlat
   let offsiteAdsFee = 0
-  if (offsiteAds === 'optional') offsiteAdsFee = total * 0.15
-  if (offsiteAds === 'mandatory') offsiteAdsFee = total * 0.12
-  const currencyFee = currencyConversion ? total * 0.025 : 0
-  const etsyPlusFee = etsyPlus ? 10 : 0
+  if (offsiteAds === 'optional') offsiteAdsFee = total * ef.offsiteOptional
+  if (offsiteAds === 'mandatory') offsiteAdsFee = total * ef.offsiteMandatory
+  const currencyFee = currencyConversion ? total * ef.currencyRate : 0
+  const etsyPlusFee = etsyPlus ? ef.etsyPlusMonthly : 0
   const totalFees = listingFee + transactionFee + paymentProcessing + offsiteAdsFee + currencyFee + etsyPlusFee
   const netProfit = total - totalFees - (cogs * quantity)
   const profitMargin = total > 0 ? (netProfit / total) * 100 : 0
@@ -33,11 +66,10 @@ function calculateEtsyFees(input: EtsyInput) {
 
 function calculateAmazonFees(input: AmazonInput) {
   const { sellingPrice, cogs, category, sizeCategory, storageCuFt, storageSeason, quantity } = input
-  const referralRates: Record<string,number> = { electronics:0.08, beauty:0.08, grocery:0.08, clothing:0.15, home:0.15, kitchen:0.15, books:0.15, toys:0.15, automotive:0.12, sports:0.15, health:0.08, jewelry:0.20, other:0.15 }
-  const fulfillmentRates: Record<string,number> = { small_standard:3.06, large_standard_025:3.56, large_standard_05:4.25, large_standard_1:4.75, large_standard_2:5.40, large_standard_3:6.10, small_oversize:10.57, medium_oversize:16.19, large_oversize:22.32 }
-  const referralFee = sellingPrice * (referralRates[category] || 0.15)
-  const fulfillmentFee = fulfillmentRates[sizeCategory] || 4.75
-  const storageFee = storageCuFt * (storageSeason === 'peak' ? 2.40 : 0.78)
+  const af = siteConfig.fees.amazon
+  const referralFee = sellingPrice * (af.referralRates[category] || 0.15)
+  const fulfillmentFee = af.fulfillmentRates[sizeCategory] || 4.75
+  const storageFee = storageCuFt * (storageSeason === 'peak' ? af.storagePeak : af.storageStandard)
   const totalFees = (referralFee + fulfillmentFee + storageFee) * quantity
   const totalCogs = cogs * quantity; const totalRevenue = sellingPrice * quantity
   const netProfit = totalRevenue - totalFees - totalCogs
@@ -46,8 +78,8 @@ function calculateAmazonFees(input: AmazonInput) {
 
 function calculateShopifyFees(input: ShopifyInput) {
   const { sellingPrice, cogs, plan, thirdPartyGateway, monthlySales, quantity } = input
-  const plans: Record<string,{monthly:number;rate:number;flat:number;penalty:number}> = { basic:{monthly:29,rate:0.029,flat:0.30,penalty:0.02}, shopify:{monthly:79,rate:0.026,flat:0.30,penalty:0.01}, advanced:{monthly:299,rate:0.024,flat:0.30,penalty:0.005} }
-  const d = plans[plan] || plans['basic']
+  const sf = siteConfig.fees.shopify
+  const d = sf[plan] || sf['basic']
   const paymentFee = (sellingPrice * d.rate) + d.flat
   const gatewayPenalty = thirdPartyGateway ? sellingPrice * d.penalty : 0
   const monthlyAllocation = d.monthly / (monthlySales > 0 ? monthlySales : 1)
@@ -59,18 +91,16 @@ function calculateShopifyFees(input: ShopifyInput) {
 
 function calculateEbayFees(input: EbayInput) {
   const { sellingPrice, shippingPrice, cogs, category, storeSubscription, promotedListing, promotedRate, internationalFee, quantity } = input
+  const eb = siteConfig.fees.ebay
   const totalOrderValue = sellingPrice + shippingPrice
-  const fvfRates: Record<string,number> = { electronics:0.1235, clothing:0.1235, home:0.1235, collectibles:0.1235, sports:0.1235, toys:0.1235, books:0.1435, music:0.1435, movies:0.1435, business:0.1235, jewelry:0.1505, watches:0.1505, auto_parts:0.1235, other:0.1325 }
-  const storeDiscount: Record<string,number> = { none:0, starter:0, basic:0.002, premium:0.005, anchor:0.008, enterprise:0.01 }
-  const storeMonthlyCost: Record<string,number> = { none:0, starter:4.95, basic:21.95, premium:59.95, anchor:299.95, enterprise:2999.95 }
-  const baseFvfRate = fvfRates[category] || 0.1325
-  const effectiveFvfRate = Math.max(baseFvfRate - (storeDiscount[storeSubscription] || 0), 0.04)
+  const baseFvfRate = eb.fvfRates[category] || 0.1325
+  const effectiveFvfRate = Math.max(baseFvfRate - (eb.storeDiscount[storeSubscription] || 0), 0.04)
   const finalValueFee = totalOrderValue * effectiveFvfRate
-  const perOrderFee = 0.30
-  const paymentProcessingFee = (totalOrderValue * 0.029) + 0.30
+  const perOrderFee = eb.perOrderFee
+  const paymentProcessingFee = (totalOrderValue * eb.paymentRate) + eb.paymentFlat
   const promotedFee = promotedListing ? totalOrderValue * ((promotedRate || 5) / 100) : 0
-  const intlFee = internationalFee ? totalOrderValue * 0.015 : 0
-  const storeMonthly = storeMonthlyCost[storeSubscription] || 0
+  const intlFee = internationalFee ? totalOrderValue * eb.internationalRate : 0
+  const storeMonthly = eb.storeMonthlyCost[storeSubscription] || 0
   const totalFees = (finalValueFee + perOrderFee + paymentProcessingFee + promotedFee + intlFee) * quantity + storeMonthly
   const totalCogs = cogs * quantity
   const totalRevenue = totalOrderValue * quantity
@@ -107,7 +137,7 @@ app.post('/api/calculate/bulk', async (c) => {
     return c.json({ success:true, data: { results, summary: { totalItems: items.length, successCount: ok.length, totalRevenue: r(totalRevenue), totalFees: r(totalFees), totalCogs: r(totalCogs), totalProfit: r(totalProfit), avgMargin: r(totalRevenue > 0 ? (totalProfit/totalRevenue)*100 : 0), avgRoi: r(totalCogs > 0 ? (totalProfit/totalCogs)*100 : 0) } } })
   } catch(e:any) { return c.json({ success:false, error:e.message }, 400) }
 })
-app.get('/api/health', (c) => c.json({ status:'ok', version:'3.1.0', name:'ProfitPilot' }))
+app.get('/api/health', (c) => c.json({ status:'ok', version:'3.2.0', name:'ProfitPilot' }))
 
 // ==================== STYLES ====================
 const CSS = `*{font-family:'Plus Jakarta Sans',system-ui,sans-serif;margin:0;padding:0;box-sizing:border-box}
@@ -801,5 +831,590 @@ app.get('/contact', (c) => c.html(subP('Contact','contact',`<h1 style="font-size
 app.get('/privacy', (c) => c.html(subP('Privacy Policy','',`<h1 style="font-size:36px;font-weight:800;margin-bottom:12px">Privacy Policy</h1><p style="color:var(--tx2);font-size:14px;margin-bottom:32px">Last updated: March 29, 2026</p><div class="space-y-6"><div class="card" style="padding:24px"><h3 style="font-size:16px;font-weight:700;color:var(--tx);margin-bottom:8px">1. Data Collection</h3><p style="font-size:14px;color:var(--tx2);line-height:1.8">Minimal data collected. Calculations processed in real-time, stored locally in your browser.</p></div><div class="card" style="padding:24px"><h3 style="font-size:16px;font-weight:700;color:var(--tx);margin-bottom:8px">2. Security</h3><p style="font-size:14px;color:var(--tx2);line-height:1.8">TLS 1.3 encryption. Payments via Stripe, never stored on our servers.</p></div><div class="card" style="padding:24px"><h3 style="font-size:16px;font-weight:700;color:var(--tx);margin-bottom:8px">3. Contact</h3><p style="font-size:14px;color:var(--tx2);line-height:1.8">privacy@profitpilot.com</p></div></div>`)))
 
 app.get('/terms', (c) => c.html(subP('Terms of Service','',`<h1 style="font-size:36px;font-weight:800;margin-bottom:12px">Terms of Service</h1><p style="color:var(--tx2);font-size:14px;margin-bottom:32px">Last updated: March 29, 2026</p><div class="space-y-6"><div class="card" style="padding:24px"><h3 style="font-size:16px;font-weight:700;color:var(--tx);margin-bottom:8px">1. Terms</h3><p style="font-size:14px;color:var(--tx2);line-height:1.8">By using ProfitPilot, you agree to these terms.</p></div><div class="card" style="padding:24px"><h3 style="font-size:16px;font-weight:700;color:var(--tx);margin-bottom:8px">2. Service</h3><p style="font-size:14px;color:var(--tx2);line-height:1.8">ProfitPilot provides informational profit calculations. Verify with respective platforms.</p></div><div class="card" style="padding:24px"><h3 style="font-size:16px;font-weight:700;color:var(--tx);margin-bottom:8px">3. Payments</h3><p style="font-size:14px;color:var(--tx2);line-height:1.8">Billed monthly. Cancel anytime. 14-day refund guarantee.</p></div></div>`)))
+
+// ==================== ADMIN API ROUTES ====================
+function isAdmin(c: any) {
+  const token = getCookie(c, ADMIN_SESSION_KEY)
+  return token && validTokens.has(token)
+}
+
+// Admin login
+app.post('/api/admin/login', async (c) => {
+  const { password } = await c.req.json()
+  if (password === ADMIN_PASSWORD) {
+    const token = generateToken()
+    validTokens.add(token)
+    setCookie(c, ADMIN_SESSION_KEY, token, { path: '/', httpOnly: true, maxAge: 86400, sameSite: 'Lax' })
+    return c.json({ success: true })
+  }
+  return c.json({ success: false, error: 'Invalid password' }, 401)
+})
+
+app.post('/api/admin/logout', (c) => {
+  const token = getCookie(c, ADMIN_SESSION_KEY)
+  if (token) validTokens.delete(token)
+  deleteCookie(c, ADMIN_SESSION_KEY, { path: '/' })
+  return c.json({ success: true })
+})
+
+app.get('/api/admin/check', (c) => {
+  return c.json({ authenticated: isAdmin(c) ? true : false })
+})
+
+// Get full config
+app.get('/api/admin/config', (c) => {
+  if (!isAdmin(c)) return c.json({ error: 'Unauthorized' }, 401)
+  return c.json({ success: true, data: siteConfig })
+})
+
+// Update config section
+app.put('/api/admin/config/:section', async (c) => {
+  if (!isAdmin(c)) return c.json({ error: 'Unauthorized' }, 401)
+  const section = c.req.param('section')
+  const data = await c.req.json()
+  if (siteConfig[section] !== undefined) {
+    siteConfig[section] = data
+    return c.json({ success: true, message: section + ' updated' })
+  }
+  return c.json({ success: false, error: 'Unknown section: ' + section }, 400)
+})
+
+// Update nested config (e.g. fees.etsy)
+app.put('/api/admin/config/:section/:subsection', async (c) => {
+  if (!isAdmin(c)) return c.json({ error: 'Unauthorized' }, 401)
+  const section = c.req.param('section')
+  const subsection = c.req.param('subsection')
+  const data = await c.req.json()
+  if (siteConfig[section] && typeof siteConfig[section] === 'object') {
+    siteConfig[section][subsection] = data
+    return c.json({ success: true, message: section + '.' + subsection + ' updated' })
+  }
+  return c.json({ success: false, error: 'Unknown path' }, 400)
+})
+
+// Get public config (for frontend dynamic content)
+app.get('/api/config/public', (c) => {
+  return c.json({ branding: siteConfig.branding, hero: siteConfig.hero, pricing: siteConfig.pricing, faq: siteConfig.faq, social: siteConfig.social, seo: siteConfig.seo })
+})
+
+// ==================== ADMIN PANEL PAGE ====================
+const adminCSS = `
+*{font-family:'Plus Jakarta Sans',system-ui,sans-serif;margin:0;padding:0;box-sizing:border-box}
+:root{--bg:#f1f5f9;--card:#ffffff;--inp:#f8fafc;--tx:#0f172a;--tx2:#475569;--txm:#94a3b8;--bd:#e2e8f0;--ac:#2563eb;--acl:#eff6ff;--acg:rgba(37,99,235,.12);--red:#dc2626;--green:#059669;--orange:#d97706;--purple:#7c3aed}
+body{background:var(--bg);color:var(--tx);-webkit-font-smoothing:antialiased}
+.sidebar{width:260px;background:#0f172a;color:#fff;height:100vh;position:fixed;left:0;top:0;overflow-y:auto;z-index:50;transition:transform .3s}
+.sidebar a,.sidebar button{display:flex;align-items:center;gap:10px;padding:10px 20px;color:#94a3b8;text-decoration:none;font-size:13px;font-weight:500;border:none;background:none;width:100%;cursor:pointer;transition:all .15s;border-radius:8px;margin:2px 8px;width:calc(100%-16px)}
+.sidebar a:hover,.sidebar button:hover{color:#fff;background:rgba(255,255,255,.08)}
+.sidebar a.active{color:#fff;background:rgba(37,99,235,.3);font-weight:600}
+.main{margin-left:260px;padding:24px 32px;min-height:100vh}
+.topbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px;padding-bottom:16px;border-bottom:1px solid var(--bd)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:24px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.card h3{font-size:16px;font-weight:700;margin-bottom:16px;display:flex;align-items:center;gap:8px}
+.fg{margin-bottom:14px}
+.fg label{display:block;font-size:12px;font-weight:600;color:var(--tx2);margin-bottom:5px;text-transform:uppercase;letter-spacing:.04em}
+.fg input,.fg textarea,.fg select{width:100%;padding:10px 14px;border:1.5px solid var(--bd);border-radius:10px;font-size:14px;color:var(--tx);background:var(--inp);outline:none;transition:border .2s;font-family:inherit}
+.fg input:focus,.fg textarea:focus,.fg select:focus{border-color:var(--ac);box-shadow:0 0 0 3px var(--acg)}
+.fg textarea{resize:vertical;min-height:80px}
+.btn{padding:10px 20px;border-radius:10px;font-weight:600;font-size:13px;cursor:pointer;border:none;transition:all .15s}
+.btn-p{background:var(--ac);color:#fff}.btn-p:hover{background:#1d4ed8}
+.btn-s{background:var(--inp);color:var(--tx);border:1.5px solid var(--bd)}.btn-s:hover{border-color:var(--ac);color:var(--ac)}
+.btn-d{background:#fef2f2;color:var(--red);border:1.5px solid #fecaca}.btn-d:hover{background:var(--red);color:#fff}
+.btn-g{background:#ecfdf5;color:var(--green);border:1.5px solid #a7f3d0}.btn-g:hover{background:var(--green);color:#fff}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px}
+.stat{text-align:center;padding:20px;border-radius:12px;background:var(--inp);border:1px solid var(--bd)}
+.stat .sv{font-size:28px;font-weight:800}
+.stat .sl{font-size:11px;color:var(--txm);margin-top:4px;text-transform:uppercase}
+.toast{position:fixed;bottom:24px;right:24px;padding:14px 24px;border-radius:12px;font-size:13px;font-weight:600;z-index:200;animation:slideUp .3s}
+.toast-s{background:var(--green);color:#fff}
+.toast-e{background:var(--red);color:#fff}
+@keyframes slideUp{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
+.section{display:none}.section.active{display:block}
+.fee-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.fee-grid .fg{margin-bottom:6px}
+.fee-grid input{padding:8px 12px;font-size:13px}
+.tag{display:inline-block;padding:3px 10px;border-radius:100px;font-size:11px;font-weight:600}
+.tag-b{background:var(--acl);color:var(--ac)}
+.tag-g{background:#ecfdf5;color:var(--green)}
+.tag-o{background:#fef3c7;color:var(--orange)}
+.faq-item{padding:16px;border:1px solid var(--bd);border-radius:10px;margin-bottom:8px;background:var(--inp)}
+.login-wrap{display:flex;align-items:center;justify-content:center;height:100vh;background:linear-gradient(135deg,#0f172a,#1e293b)}
+.login-box{width:400px;padding:40px;background:#fff;border-radius:20px;box-shadow:0 20px 60px rgba(0,0,0,.3)}
+@media(max-width:768px){.sidebar{transform:translateX(-100%)}.sidebar.open{transform:translateX(0)}.main{margin-left:0}.grid2,.grid3,.fee-grid{grid-template-columns:1fr}.mob-toggle{display:block!important}}
+`
+
+app.get('/admin', (c) => {
+  return c.html(`<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Admin Panel - ProfitPilot</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.0/css/all.min.css" rel="stylesheet">
+<style>${adminCSS}</style>
+</head><body>
+
+<!-- LOGIN SCREEN -->
+<div id="loginScreen" class="login-wrap">
+  <div class="login-box">
+    <div style="text-align:center;margin-bottom:28px">
+      <div style="width:56px;height:56px;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:16px;display:flex;align-items:center;justify-content:center;margin:0 auto 16px"><i class="fas fa-lock" style="color:#fff;font-size:22px"></i></div>
+      <h2 style="font-size:24px;font-weight:800">Admin Login</h2>
+      <p style="font-size:13px;color:var(--txm);margin-top:6px">ProfitPilot Control Panel</p>
+    </div>
+    <div class="fg"><label>Password</label><input type="password" id="loginPass" placeholder="Enter admin password" onkeydown="if(event.key==='Enter')doLogin()"></div>
+    <div id="loginErr" style="color:var(--red);font-size:12px;font-weight:600;margin-bottom:12px;display:none"></div>
+    <button onclick="doLogin()" class="btn btn-p" style="width:100%;padding:14px"><i class="fas fa-sign-in-alt mr-2"></i> Login</button>
+  </div>
+</div>
+
+<!-- ADMIN DASHBOARD -->
+<div id="dashboard" style="display:none">
+  <!-- SIDEBAR -->
+  <div class="sidebar" id="sidebar">
+    <div style="padding:20px 20px 16px;border-bottom:1px solid rgba(255,255,255,.08)">
+      <div style="display:flex;align-items:center;gap:10px">
+        <div style="width:36px;height:36px;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:10px;display:flex;align-items:center;justify-content:center"><i class="fas fa-paper-plane" style="color:#fff;font-size:14px"></i></div>
+        <div><span style="font-size:16px;font-weight:800;color:#fff">Profit<span style="color:#3b82f6">Pilot</span></span><p style="font-size:10px;color:#64748b;margin-top:1px">Admin Panel</p></div>
+      </div>
+    </div>
+    <div style="padding:12px 8px">
+      <p style="font-size:10px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.08em;padding:8px 12px">General</p>
+      <a href="#" onclick="showSec('dashboard-home')" class="active" id="nav-dashboard-home"><i class="fas fa-home" style="width:18px"></i> Dashboard</a>
+      <a href="#" onclick="showSec('branding')" id="nav-branding"><i class="fas fa-palette" style="width:18px"></i> Branding</a>
+      <a href="#" onclick="showSec('hero')" id="nav-hero"><i class="fas fa-star" style="width:18px"></i> Hero Section</a>
+      <a href="#" onclick="showSec('seo')" id="nav-seo"><i class="fas fa-search" style="width:18px"></i> SEO</a>
+      
+      <p style="font-size:10px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.08em;padding:8px 12px;margin-top:12px">Business</p>
+      <a href="#" onclick="showSec('pricing')" id="nav-pricing"><i class="fas fa-tag" style="width:18px"></i> Pricing Plans</a>
+      <a href="#" onclick="showSec('plan-limits')" id="nav-plan-limits"><i class="fas fa-sliders-h" style="width:18px"></i> Plan Limits</a>
+      
+      <p style="font-size:10px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.08em;padding:8px 12px;margin-top:12px">Fee Rates</p>
+      <a href="#" onclick="showSec('fees-etsy')" id="nav-fees-etsy"><i class="fab fa-etsy" style="width:18px"></i> Etsy Fees</a>
+      <a href="#" onclick="showSec('fees-amazon')" id="nav-fees-amazon"><i class="fab fa-amazon" style="width:18px"></i> Amazon Fees</a>
+      <a href="#" onclick="showSec('fees-shopify')" id="nav-fees-shopify"><i class="fab fa-shopify" style="width:18px"></i> Shopify Fees</a>
+      <a href="#" onclick="showSec('fees-ebay')" id="nav-fees-ebay"><i class="fab fa-ebay" style="width:18px"></i> eBay Fees</a>
+      
+      <p style="font-size:10px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.08em;padding:8px 12px;margin-top:12px">Content</p>
+      <a href="#" onclick="showSec('pages')" id="nav-pages"><i class="fas fa-file-alt" style="width:18px"></i> Pages</a>
+      <a href="#" onclick="showSec('faq')" id="nav-faq"><i class="fas fa-question-circle" style="width:18px"></i> FAQ</a>
+      <a href="#" onclick="showSec('social')" id="nav-social"><i class="fas fa-share-alt" style="width:18px"></i> Social Links</a>
+      
+      <div style="border-top:1px solid rgba(255,255,255,.08);margin-top:16px;padding-top:12px">
+        <a href="/" target="_blank"><i class="fas fa-external-link-alt" style="width:18px"></i> View Site</a>
+        <button onclick="doLogout()"><i class="fas fa-sign-out-alt" style="width:18px"></i> Logout</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN CONTENT -->
+  <div class="main">
+    <button id="mobToggle" class="mob-toggle btn btn-s" style="display:none;margin-bottom:16px" onclick="document.getElementById('sidebar').classList.toggle('open')"><i class="fas fa-bars"></i> Menu</button>
+    
+    <!-- DASHBOARD HOME -->
+    <div id="sec-dashboard-home" class="section active">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Dashboard</h1><p style="font-size:13px;color:var(--txm)">ProfitPilot Admin Overview</p></div><span class="tag tag-g"><i class="fas fa-circle" style="font-size:6px"></i> System Online</span></div>
+      <div class="grid3" style="margin-bottom:20px">
+        <div class="stat"><div class="sv" style="color:var(--ac)">4</div><div class="sl">Platforms</div></div>
+        <div class="stat"><div class="sv" style="color:var(--green)">3</div><div class="sl">Plans</div></div>
+        <div class="stat"><div class="sv" style="color:var(--orange)">7</div><div class="sl">Pages</div></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><h3><i class="fas fa-cog" style="color:var(--ac)"></i> Quick Actions</h3>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <button onclick="showSec('branding')" class="btn btn-s"><i class="fas fa-palette mr-1"></i> Edit Branding</button>
+            <button onclick="showSec('pricing')" class="btn btn-s"><i class="fas fa-tag mr-1"></i> Edit Pricing</button>
+            <button onclick="showSec('fees-etsy')" class="btn btn-s"><i class="fas fa-percent mr-1"></i> Edit Fees</button>
+            <button onclick="showSec('pages')" class="btn btn-s"><i class="fas fa-file-alt mr-1"></i> Edit Pages</button>
+            <button onclick="showSec('faq')" class="btn btn-s"><i class="fas fa-question mr-1"></i> Edit FAQ</button>
+          </div>
+        </div>
+        <div class="card"><h3><i class="fas fa-info-circle" style="color:var(--purple)"></i> System Info</h3>
+          <div style="font-size:13px;color:var(--tx2);line-height:2">
+            <div><strong>Version:</strong> 3.2.0</div>
+            <div><strong>Backend:</strong> Hono + Cloudflare Workers</div>
+            <div><strong>Config:</strong> In-Memory (resets on deploy)</div>
+            <div><strong>Password:</strong> Change in source code</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- BRANDING -->
+    <div id="sec-branding" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Branding</h1><p style="font-size:13px;color:var(--txm)">Site name, tagline, footer text</p></div><button onclick="saveSec('branding')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fas fa-palette" style="color:var(--ac)"></i> Brand Identity</h3>
+        <div class="grid2">
+          <div class="fg"><label>Site Name</label><input type="text" id="br-siteName"></div>
+          <div class="fg"><label>Accent Word (colored part)</label><input type="text" id="br-siteNameAccent"></div>
+        </div>
+        <div class="fg"><label>Tagline</label><input type="text" id="br-tagline"></div>
+        <div class="fg"><label>Description</label><textarea id="br-description" rows="2"></textarea></div>
+        <div class="fg"><label>Footer Text</label><textarea id="br-footerText" rows="2"></textarea></div>
+        <div class="fg"><label>Copyright Text</label><input type="text" id="br-copyright"></div>
+      </div>
+    </div>
+
+    <!-- HERO -->
+    <div id="sec-hero" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Hero Section</h1><p style="font-size:13px;color:var(--txm)">Main banner text and stats</p></div><button onclick="saveSec('hero')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fas fa-star" style="color:var(--orange)"></i> Hero Content</h3>
+        <div class="fg"><label>Badge Text</label><input type="text" id="hr-badge"></div>
+        <div class="grid2">
+          <div class="fg"><label>Title Line 1</label><input type="text" id="hr-title1"></div>
+          <div class="fg"><label>Title Accent (colored)</label><input type="text" id="hr-titleAccent"></div>
+        </div>
+        <div class="fg"><label>Title Line 2</label><input type="text" id="hr-title2"></div>
+      </div>
+      <div class="card"><h3><i class="fas fa-chart-bar" style="color:var(--green)"></i> Stats Counters</h3>
+        <div id="heroStats"></div>
+        <button onclick="addHeroStat()" class="btn btn-s" style="margin-top:8px"><i class="fas fa-plus mr-1"></i> Add Stat</button>
+      </div>
+    </div>
+
+    <!-- SEO -->
+    <div id="sec-seo" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">SEO Settings</h1><p style="font-size:13px;color:var(--txm)">Search engine optimization</p></div><button onclick="saveSec('seo')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fas fa-search" style="color:var(--ac)"></i> Meta Tags</h3>
+        <div class="fg"><label>Meta Description</label><textarea id="seo-metaDescription" rows="3"></textarea></div>
+      </div>
+    </div>
+
+    <!-- PRICING -->
+    <div id="sec-pricing" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Pricing Plans</h1><p style="font-size:13px;color:var(--txm)">Plan names, prices, features</p></div><button onclick="saveSec('pricing')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="grid3" id="pricingCards"></div>
+    </div>
+
+    <!-- PLAN LIMITS -->
+    <div id="sec-plan-limits" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Plan Limits</h1><p style="font-size:13px;color:var(--txm)">PDF exports, saves, history retention</p></div><button onclick="saveSec('plans')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="grid3" id="planLimitCards"></div>
+      <p style="font-size:11px;color:var(--txm);margin-top:8px"><i class="fas fa-info-circle mr-1"></i> Set -1 for unlimited. History Days = 0 means no day-based retention (uses item count).</p>
+    </div>
+
+    <!-- ETSY FEES -->
+    <div id="sec-fees-etsy" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Etsy Fee Rates</h1><p style="font-size:13px;color:var(--txm)">Listing, transaction, payment, ads</p></div><button onclick="saveFeeSec('etsy')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fab fa-etsy" style="color:#f56400"></i> Etsy Fees</h3>
+        <div class="fee-grid">
+          <div class="fg"><label>Listing Fee ($)</label><input type="number" step="0.01" id="fe-listingFee"></div>
+          <div class="fg"><label>Transaction Rate</label><input type="number" step="0.001" id="fe-transactionRate"></div>
+          <div class="fg"><label>Payment Rate</label><input type="number" step="0.001" id="fe-paymentRate"></div>
+          <div class="fg"><label>Payment Flat ($)</label><input type="number" step="0.01" id="fe-paymentFlat"></div>
+          <div class="fg"><label>Offsite Ads Optional</label><input type="number" step="0.01" id="fe-offsiteOptional"></div>
+          <div class="fg"><label>Offsite Ads Mandatory</label><input type="number" step="0.01" id="fe-offsiteMandatory"></div>
+          <div class="fg"><label>Currency Conversion</label><input type="number" step="0.001" id="fe-currencyRate"></div>
+          <div class="fg"><label>Etsy Plus Monthly ($)</label><input type="number" step="0.01" id="fe-etsyPlusMonthly"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- AMAZON FEES -->
+    <div id="sec-fees-amazon" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Amazon Fee Rates</h1><p style="font-size:13px;color:var(--txm)">Referral, fulfillment, storage</p></div><button onclick="saveFeeSec('amazon')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fab fa-amazon" style="color:#ff9900"></i> Referral Rates (by category)</h3><div class="fee-grid" id="amzRefRates"></div></div>
+      <div class="card"><h3><i class="fas fa-box" style="color:var(--ac)"></i> FBA Fulfillment Rates</h3><div class="fee-grid" id="amzFulfRates"></div></div>
+      <div class="card"><h3><i class="fas fa-warehouse" style="color:var(--orange)"></i> Storage Rates</h3>
+        <div class="fee-grid">
+          <div class="fg"><label>Standard ($/cu ft)</label><input type="number" step="0.01" id="fa-storageStandard"></div>
+          <div class="fg"><label>Peak ($/cu ft)</label><input type="number" step="0.01" id="fa-storagePeak"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SHOPIFY FEES -->
+    <div id="sec-fees-shopify" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Shopify Fee Rates</h1><p style="font-size:13px;color:var(--txm)">Per-plan processing rates</p></div><button onclick="saveFeeSec('shopify')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="grid3" id="shopifyFeeCards"></div>
+    </div>
+
+    <!-- EBAY FEES -->
+    <div id="sec-fees-ebay" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">eBay Fee Rates</h1><p style="font-size:13px;color:var(--txm)">Final value, payment, store costs</p></div><button onclick="saveFeeSec('ebay')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fab fa-ebay" style="color:#e53238"></i> Final Value Fee Rates</h3><div class="fee-grid" id="ebayFvfRates"></div></div>
+      <div class="card"><h3><i class="fas fa-store" style="color:var(--purple)"></i> Store Monthly Costs</h3><div class="fee-grid" id="ebayStoreCosts"></div></div>
+      <div class="card"><h3><i class="fas fa-credit-card" style="color:var(--green)"></i> Other Fees</h3>
+        <div class="fee-grid">
+          <div class="fg"><label>Payment Rate</label><input type="number" step="0.001" id="feb-paymentRate"></div>
+          <div class="fg"><label>Payment Flat ($)</label><input type="number" step="0.01" id="feb-paymentFlat"></div>
+          <div class="fg"><label>Per-Order Fee ($)</label><input type="number" step="0.01" id="feb-perOrderFee"></div>
+          <div class="fg"><label>International Rate</label><input type="number" step="0.001" id="feb-internationalRate"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PAGES -->
+    <div id="sec-pages" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Page Content</h1><p style="font-size:13px;color:var(--txm)">About, Contact, Privacy, Terms</p></div><button onclick="saveSec('pages')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div style="display:flex;gap:8px;margin-bottom:16px">
+        <button onclick="showPageTab('about')" id="pt-about" class="btn btn-p">About</button>
+        <button onclick="showPageTab('contact')" id="pt-contact" class="btn btn-s">Contact</button>
+        <button onclick="showPageTab('privacy')" id="pt-privacy" class="btn btn-s">Privacy</button>
+        <button onclick="showPageTab('terms')" id="pt-terms" class="btn btn-s">Terms</button>
+      </div>
+      <div id="pageEditor"></div>
+    </div>
+
+    <!-- FAQ -->
+    <div id="sec-faq" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">FAQ</h1><p style="font-size:13px;color:var(--txm)">Frequently asked questions</p></div><button onclick="saveSec('faq')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div id="faqList"></div>
+      <button onclick="addFaq()" class="btn btn-s" style="margin-top:12px"><i class="fas fa-plus mr-1"></i> Add Question</button>
+    </div>
+
+    <!-- SOCIAL -->
+    <div id="sec-social" class="section">
+      <div class="topbar"><div><h1 style="font-size:24px;font-weight:800">Social Links</h1><p style="font-size:13px;color:var(--txm)">Footer social media URLs</p></div><button onclick="saveSec('social')" class="btn btn-p"><i class="fas fa-save mr-1"></i> Save Changes</button></div>
+      <div class="card"><h3><i class="fas fa-share-alt" style="color:var(--ac)"></i> Social Media</h3>
+        <div class="fg"><label><i class="fab fa-twitter mr-1"></i> Twitter/X URL</label><input type="text" id="so-twitter"></div>
+        <div class="fg"><label><i class="fab fa-youtube mr-1"></i> YouTube URL</label><input type="text" id="so-youtube"></div>
+        <div class="fg"><label><i class="fab fa-instagram mr-1"></i> Instagram URL</label><input type="text" id="so-instagram"></div>
+        <div class="fg"><label><i class="fab fa-linkedin mr-1"></i> LinkedIn URL</label><input type="text" id="so-linkedin"></div>
+        <div class="fg"><label><i class="fab fa-tiktok mr-1"></i> TikTok URL</label><input type="text" id="so-tiktok"></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+let CFG={};
+const API='/api/admin';
+
+// ===== AUTH =====
+async function checkAuth(){
+  const r=await fetch(API+'/check');const j=await r.json();
+  if(j.authenticated){document.getElementById('loginScreen').style.display='none';document.getElementById('dashboard').style.display='block';loadConfig()}
+}
+
+async function doLogin(){
+  const p=document.getElementById('loginPass').value;
+  if(!p){document.getElementById('loginErr').textContent='Enter password';document.getElementById('loginErr').style.display='block';return}
+  const r=await fetch(API+'/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p})});
+  const j=await r.json();
+  if(j.success){document.getElementById('loginScreen').style.display='none';document.getElementById('dashboard').style.display='block';loadConfig()}
+  else{document.getElementById('loginErr').textContent='Wrong password!';document.getElementById('loginErr').style.display='block'}
+}
+
+async function doLogout(){
+  await fetch(API+'/logout',{method:'POST'});
+  location.reload();
+}
+
+// ===== LOAD =====
+async function loadConfig(){
+  const r=await fetch(API+'/config');const j=await r.json();
+  if(j.success){CFG=j.data;populateAll()}
+}
+
+function populateAll(){
+  // Branding
+  const b=CFG.branding||{};
+  setV('br-siteName',b.siteName);setV('br-siteNameAccent',b.siteNameAccent);setV('br-tagline',b.tagline);setV('br-description',b.description);setV('br-footerText',b.footerText);setV('br-copyright',b.copyright);
+  // Hero
+  const h=CFG.hero||{};
+  setV('hr-badge',h.badge);setV('hr-title1',h.title1);setV('hr-titleAccent',h.titleAccent);setV('hr-title2',h.title2);
+  renderHeroStats(h.stats||[]);
+  // SEO
+  setV('seo-metaDescription',(CFG.seo||{}).metaDescription);
+  // Pricing
+  renderPricing(CFG.pricing||{});
+  // Plan Limits
+  renderPlanLimits(CFG.plans||{});
+  // Etsy Fees
+  const ef=CFG.fees?.etsy||{};
+  Object.keys(ef).forEach(k=>{const el=document.getElementById('fe-'+k);if(el)el.value=ef[k]});
+  // Amazon Fees
+  renderAmzFees(CFG.fees?.amazon||{});
+  // Shopify Fees
+  renderShopifyFees(CFG.fees?.shopify||{});
+  // eBay Fees
+  renderEbayFees(CFG.fees?.ebay||{});
+  // Social
+  const s=CFG.social||{};
+  setV('so-twitter',s.twitter);setV('so-youtube',s.youtube);setV('so-instagram',s.instagram);setV('so-linkedin',s.linkedin);setV('so-tiktok',s.tiktok);
+  // FAQ
+  renderFaq(CFG.faq||[]);
+  // Pages
+  showPageTab('about');
+}
+
+function setV(id,v){const e=document.getElementById(id);if(e)e.value=v||''}
+function getV(id){const e=document.getElementById(id);return e?e.value:''}
+
+// ===== TOAST =====
+function toast(m,ok=true){document.querySelectorAll('.toast').forEach(e=>e.remove());const d=document.createElement('div');d.className='toast '+(ok?'toast-s':'toast-e');d.innerHTML='<i class="fas fa-'+(ok?'check-circle':'exclamation-circle')+'" style="margin-right:8px"></i>'+m;document.body.appendChild(d);setTimeout(()=>d.remove(),3000)}
+
+// ===== SECTIONS =====
+function showSec(id){
+  document.querySelectorAll('.section').forEach(s=>s.classList.remove('active'));
+  document.querySelectorAll('.sidebar a').forEach(a=>a.classList.remove('active'));
+  const sec=document.getElementById('sec-'+id);if(sec)sec.classList.add('active');
+  const nav=document.getElementById('nav-'+id);if(nav)nav.classList.add('active');
+  document.getElementById('sidebar').classList.remove('open');
+}
+
+// ===== SAVE =====
+async function saveSec(section){
+  let data;
+  if(section==='branding'){
+    data={siteName:getV('br-siteName'),siteNameAccent:getV('br-siteNameAccent'),tagline:getV('br-tagline'),description:getV('br-description'),footerText:getV('br-footerText'),copyright:getV('br-copyright')};
+  }else if(section==='hero'){
+    const stats=[];document.querySelectorAll('.hs-row').forEach(r=>{stats.push({value:r.querySelector('.hs-val').value,label:r.querySelector('.hs-lbl').value,color:r.querySelector('.hs-col').value})});
+    data={badge:getV('hr-badge'),title1:getV('hr-title1'),titleAccent:getV('hr-titleAccent'),title2:getV('hr-title2'),stats};
+  }else if(section==='seo'){
+    data={metaDescription:getV('seo-metaDescription')};
+  }else if(section==='pricing'){
+    data={};['free','pro','business'].forEach(p=>{
+      const feats=getV('pr-'+p+'-features').split('\\n').filter(f=>f.trim());
+      data[p]={name:getV('pr-'+p+'-name'),price:getV('pr-'+p+'-price'),period:getV('pr-'+p+'-period'),features:feats};
+      if(p==='pro')data[p].popular=true;
+    });
+  }else if(section==='plans'){
+    data={};['free','pro','business'].forEach(p=>{
+      data[p]={pdf:parseInt(getV('pl-'+p+'-pdf'))||0,saves:parseInt(getV('pl-'+p+'-saves'))||0,history:parseInt(getV('pl-'+p+'-history'))||0,historyDays:parseInt(getV('pl-'+p+'-historyDays'))||0,bulk:document.getElementById('pl-'+p+'-bulk')?.checked||false};
+    });
+  }else if(section==='social'){
+    data={twitter:getV('so-twitter'),youtube:getV('so-youtube'),instagram:getV('so-instagram'),linkedin:getV('so-linkedin'),tiktok:getV('so-tiktok')};
+  }else if(section==='faq'){
+    data=[];document.querySelectorAll('.faq-item').forEach(f=>{data.push({q:f.querySelector('.fq-q').value,a:f.querySelector('.fq-a').value})});
+  }else if(section==='pages'){
+    data=collectPages();
+  }
+
+  const r=await fetch(API+'/config/'+section,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const j=await r.json();
+  if(j.success){toast(section+' saved!');CFG[section]=data}else{toast(j.error||'Failed',false)}
+}
+
+async function saveFeeSec(platform){
+  let data;
+  if(platform==='etsy'){
+    data={};document.querySelectorAll('[id^="fe-"]').forEach(el=>{const k=el.id.replace('fe-','');data[k]=parseFloat(el.value)||0});
+  }else if(platform==='amazon'){
+    const rr={},fr={};
+    document.querySelectorAll('[id^="far-"]').forEach(el=>{rr[el.id.replace('far-','')]=parseFloat(el.value)||0});
+    document.querySelectorAll('[id^="faf-"]').forEach(el=>{fr[el.id.replace('faf-','')]=parseFloat(el.value)||0});
+    data={referralRates:rr,fulfillmentRates:fr,storageStandard:parseFloat(getV('fa-storageStandard'))||0,storagePeak:parseFloat(getV('fa-storagePeak'))||0};
+  }else if(platform==='shopify'){
+    data={};['basic','shopify','advanced'].forEach(p=>{
+      data[p]={monthly:parseFloat(getV('fs-'+p+'-monthly'))||0,rate:parseFloat(getV('fs-'+p+'-rate'))||0,flat:parseFloat(getV('fs-'+p+'-flat'))||0,penalty:parseFloat(getV('fs-'+p+'-penalty'))||0};
+    });
+  }else if(platform==='ebay'){
+    const fvf={},sc={};
+    document.querySelectorAll('[id^="febf-"]').forEach(el=>{fvf[el.id.replace('febf-','')]=parseFloat(el.value)||0});
+    document.querySelectorAll('[id^="febs-"]').forEach(el=>{sc[el.id.replace('febs-','')]=parseFloat(el.value)||0});
+    data={fvfRates:fvf,storeMonthlyCost:sc,storeDiscount:CFG.fees?.ebay?.storeDiscount||{},paymentRate:parseFloat(getV('feb-paymentRate'))||0,paymentFlat:parseFloat(getV('feb-paymentFlat'))||0,perOrderFee:parseFloat(getV('feb-perOrderFee'))||0,internationalRate:parseFloat(getV('feb-internationalRate'))||0};
+  }
+
+  const r=await fetch(API+'/config/fees/'+platform,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  const j=await r.json();
+  if(j.success){toast(platform+' fees saved!');if(!CFG.fees)CFG.fees={};CFG.fees[platform]=data}else{toast(j.error||'Failed',false)}
+}
+
+// ===== RENDERERS =====
+function renderHeroStats(stats){
+  const c=document.getElementById('heroStats');
+  c.innerHTML=stats.map((_,i)=>'<div class="hs-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:end"><div class="fg" style="flex:1;margin-bottom:0"><label>Value</label><input class="hs-val" value="'+(stats[i].value||'')+'"></div><div class="fg" style="flex:1;margin-bottom:0"><label>Label</label><input class="hs-lbl" value="'+(stats[i].label||'')+'"></div><div class="fg" style="width:80px;margin-bottom:0"><label>Color</label><input class="hs-col" type="color" value="'+(stats[i].color||'#2563eb')+'" style="padding:4px;height:42px"></div><button onclick="this.parentElement.remove()" class="btn btn-d" style="padding:8px 12px;height:42px"><i class="fas fa-trash"></i></button></div>').join('');
+}
+function addHeroStat(){
+  const c=document.getElementById('heroStats');
+  c.insertAdjacentHTML('beforeend','<div class="hs-row" style="display:flex;gap:8px;margin-bottom:8px;align-items:end"><div class="fg" style="flex:1;margin-bottom:0"><label>Value</label><input class="hs-val" value=""></div><div class="fg" style="flex:1;margin-bottom:0"><label>Label</label><input class="hs-lbl" value=""></div><div class="fg" style="width:80px;margin-bottom:0"><label>Color</label><input class="hs-col" type="color" value="#2563eb" style="padding:4px;height:42px"></div><button onclick="this.parentElement.remove()" class="btn btn-d" style="padding:8px 12px;height:42px"><i class="fas fa-trash"></i></button></div>');
+}
+
+function renderPricing(pricing){
+  const c=document.getElementById('pricingCards');
+  const colors={free:'var(--txm)',pro:'var(--ac)',business:'var(--green)'};
+  c.innerHTML=['free','pro','business'].map(p=>{const d=pricing[p]||{};return '<div class="card"><h3 style="color:'+colors[p]+'"><i class="fas fa-tag"></i> '+p.charAt(0).toUpperCase()+p.slice(1)+'</h3><div class="fg"><label>Plan Name</label><input id="pr-'+p+'-name" value="'+(d.name||'')+'"></div><div class="fg"><label>Price</label><input id="pr-'+p+'-price" value="'+(d.price||'')+'"></div><div class="fg"><label>Period</label><input id="pr-'+p+'-period" value="'+(d.period||'')+'"></div><div class="fg"><label>Features (one per line)</label><textarea id="pr-'+p+'-features" rows="5">'+(d.features||[]).join('\\n')+'</textarea></div></div>'}).join('');
+}
+
+function renderPlanLimits(plans){
+  const c=document.getElementById('planLimitCards');
+  c.innerHTML=['free','pro','business'].map(p=>{const d=plans[p]||{};return '<div class="card"><h3><i class="fas fa-sliders-h" style="color:var(--ac)"></i> '+p.charAt(0).toUpperCase()+p.slice(1)+'</h3><div class="fg"><label>PDF Exports/mo</label><input type="number" id="pl-'+p+'-pdf" value="'+(d.pdf||0)+'"></div><div class="fg"><label>Saved Products</label><input type="number" id="pl-'+p+'-saves" value="'+(d.saves||0)+'"></div><div class="fg"><label>History Items</label><input type="number" id="pl-'+p+'-history" value="'+(d.history||0)+'"></div><div class="fg"><label>History Days</label><input type="number" id="pl-'+p+'-historyDays" value="'+(d.historyDays||0)+'"></div><div class="fg"><label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="pl-'+p+'-bulk" '+(d.bulk?'checked':'')+' style="width:18px;height:18px;accent-color:var(--ac)"> Bulk Calculator</label></div></div>'}).join('');
+}
+
+function renderAmzFees(amz){
+  const rr=amz.referralRates||{};const fr=amz.fulfillmentRates||{};
+  document.getElementById('amzRefRates').innerHTML=Object.keys(rr).map(k=>'<div class="fg"><label>'+k+'</label><input type="number" step="0.01" id="far-'+k+'" value="'+rr[k]+'"></div>').join('');
+  document.getElementById('amzFulfRates').innerHTML=Object.keys(fr).map(k=>'<div class="fg"><label>'+k.replace(/_/g,' ')+'</label><input type="number" step="0.01" id="faf-'+k+'" value="'+fr[k]+'"></div>').join('');
+  setV('fa-storageStandard',amz.storageStandard);setV('fa-storagePeak',amz.storagePeak);
+}
+
+function renderShopifyFees(sf){
+  const c=document.getElementById('shopifyFeeCards');
+  c.innerHTML=['basic','shopify','advanced'].map(p=>{const d=sf[p]||{};return '<div class="card"><h3><i class="fab fa-shopify" style="color:#7ab55c"></i> '+p.charAt(0).toUpperCase()+p.slice(1)+'</h3><div class="fg"><label>Monthly ($)</label><input type="number" id="fs-'+p+'-monthly" value="'+(d.monthly||0)+'"></div><div class="fg"><label>Processing Rate</label><input type="number" step="0.001" id="fs-'+p+'-rate" value="'+(d.rate||0)+'"></div><div class="fg"><label>Flat Fee ($)</label><input type="number" step="0.01" id="fs-'+p+'-flat" value="'+(d.flat||0)+'"></div><div class="fg"><label>3rd Party Penalty</label><input type="number" step="0.001" id="fs-'+p+'-penalty" value="'+(d.penalty||0)+'"></div></div>'}).join('');
+}
+
+function renderEbayFees(eb){
+  const fvf=eb.fvfRates||{};const sc=eb.storeMonthlyCost||{};
+  document.getElementById('ebayFvfRates').innerHTML=Object.keys(fvf).map(k=>'<div class="fg"><label>'+k+'</label><input type="number" step="0.0001" id="febf-'+k+'" value="'+fvf[k]+'"></div>').join('');
+  document.getElementById('ebayStoreCosts').innerHTML=Object.keys(sc).map(k=>'<div class="fg"><label>'+k+'</label><input type="number" step="0.01" id="febs-'+k+'" value="'+sc[k]+'"></div>').join('');
+  setV('feb-paymentRate',eb.paymentRate);setV('feb-paymentFlat',eb.paymentFlat);setV('feb-perOrderFee',eb.perOrderFee);setV('feb-internationalRate',eb.internationalRate);
+}
+
+// ===== FAQ =====
+function renderFaq(faq){
+  const c=document.getElementById('faqList');
+  c.innerHTML=faq.map((f,i)=>'<div class="faq-item"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:12px;font-weight:700;color:var(--txm)">Question #'+(i+1)+'</span><button onclick="this.closest(\\'.faq-item\\').remove()" class="btn btn-d" style="padding:4px 10px;font-size:11px"><i class="fas fa-trash"></i></button></div><div class="fg"><label>Question</label><input class="fq-q" value="'+escH(f.q)+'"></div><div class="fg"><label>Answer</label><textarea class="fq-a" rows="2">'+escH(f.a)+'</textarea></div></div>').join('');
+}
+function addFaq(){
+  const c=document.getElementById('faqList');
+  const n=c.querySelectorAll('.faq-item').length+1;
+  c.insertAdjacentHTML('beforeend','<div class="faq-item"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:12px;font-weight:700;color:var(--txm)">Question #'+n+'</span><button onclick="this.closest(\\'.faq-item\\').remove()" class="btn btn-d" style="padding:4px 10px;font-size:11px"><i class="fas fa-trash"></i></button></div><div class="fg"><label>Question</label><input class="fq-q" value=""></div><div class="fg"><label>Answer</label><textarea class="fq-a" rows="2"></textarea></div></div>');
+}
+function escH(s){return (s||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+
+// ===== PAGES =====
+let currentPageTab='about';
+function showPageTab(tab){
+  currentPageTab=tab;
+  ['about','contact','privacy','terms'].forEach(t=>{
+    const b=document.getElementById('pt-'+t);
+    if(b){b.className=t===tab?'btn btn-p':'btn btn-s'}
+  });
+  renderPageEditor(tab);
+}
+
+function renderPageEditor(tab){
+  const pe=document.getElementById('pageEditor');const pg=CFG.pages?.[tab]||{};
+  if(tab==='contact'){
+    pe.innerHTML='<div class="card"><h3><i class="fas fa-envelope" style="color:var(--ac)"></i> Contact Page</h3><div class="fg"><label>Title</label><input id="pg-title" value="'+escH(pg.title||'')+'"></div><div class="fg"><label>Subtitle</label><input id="pg-subtitle" value="'+escH(pg.subtitle||'')+'"></div><div class="grid3"><div class="fg"><label>Email</label><input id="pg-email" value="'+escH(pg.email||'')+'"></div><div class="fg"><label>Chat Hours</label><input id="pg-chat" value="'+escH(pg.chat||'')+'"></div><div class="fg"><label>Priority Support</label><input id="pg-priority" value="'+escH(pg.priority||'')+'"></div></div></div>';
+  }else{
+    const secs=pg.sections||[];
+    let h='<div class="card"><h3><i class="fas fa-file-alt" style="color:var(--ac)"></i> '+tab.charAt(0).toUpperCase()+tab.slice(1)+' Page</h3><div class="fg"><label>Title</label><input id="pg-title" value="'+escH(pg.title||'')+'"></div>';
+    if(pg.subtitle)h+='<div class="fg"><label>Subtitle</label><input id="pg-subtitle" value="'+escH(pg.subtitle||'')+'"></div>';
+    if(pg.updated)h+='<div class="fg"><label>Last Updated</label><input id="pg-updated" value="'+escH(pg.updated||'')+'"></div>';
+    h+='</div><div id="pgSections">';
+    secs.forEach((s,i)=>{h+='<div class="card pg-sec"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:12px;font-weight:700;color:var(--txm)">Section #'+(i+1)+'</span><button onclick="this.closest(\\'.pg-sec\\').remove()" class="btn btn-d" style="padding:4px 10px;font-size:11px"><i class="fas fa-trash"></i></button></div><div class="fg"><label>Section Title</label><input class="pgs-t" value="'+escH(s.title)+'"></div><div class="fg"><label>Content</label><textarea class="pgs-c" rows="3">'+escH(s.content)+'</textarea></div></div>'});
+    h+='</div><button onclick="addPageSec()" class="btn btn-s" style="margin-top:8px"><i class="fas fa-plus mr-1"></i> Add Section</button>';
+    pe.innerHTML=h;
+  }
+}
+
+function addPageSec(){
+  const c=document.getElementById('pgSections');if(!c)return;
+  const n=c.querySelectorAll('.pg-sec').length+1;
+  c.insertAdjacentHTML('beforeend','<div class="card pg-sec"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:12px;font-weight:700;color:var(--txm)">Section #'+n+'</span><button onclick="this.closest(\\'.pg-sec\\').remove()" class="btn btn-d" style="padding:4px 10px;font-size:11px"><i class="fas fa-trash"></i></button></div><div class="fg"><label>Section Title</label><input class="pgs-t" value=""></div><div class="fg"><label>Content</label><textarea class="pgs-c" rows="3"></textarea></div></div>');
+}
+
+function collectPages(){
+  const pages={...CFG.pages};const tab=currentPageTab;
+  if(tab==='contact'){
+    pages.contact={title:getV('pg-title'),subtitle:getV('pg-subtitle'),email:getV('pg-email'),chat:getV('pg-chat'),priority:getV('pg-priority')};
+  }else{
+    const secs=[];document.querySelectorAll('.pg-sec').forEach(s=>{secs.push({title:s.querySelector('.pgs-t').value,content:s.querySelector('.pgs-c').value})});
+    const obj={title:getV('pg-title'),sections:secs};
+    const sub=document.getElementById('pg-subtitle');if(sub)obj.subtitle=sub.value;
+    const upd=document.getElementById('pg-updated');if(upd)obj.updated=upd.value;
+    pages[tab]=obj;
+  }
+  return pages;
+}
+
+// ===== INIT =====
+checkAuth();
+</script>
+</body></html>`)
+})
 
 export default app
